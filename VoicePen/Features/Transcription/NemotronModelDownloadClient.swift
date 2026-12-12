@@ -49,7 +49,7 @@ nonisolated struct NemotronInstallationIdentity: Codable, Equatable {
 
     func isInstalled(paths: AppPaths) -> Bool {
         guard let data = try? Data(contentsOf: paths.userModelCompletionMarker(for: modelID)),
-            let installed = try? JSONDecoder().decode(Self.self, from: data), installed == self
+            let installed = try? JSONDecoder().decode(Self.self, from: data), installed.isCompatible(with: self)
         else { return false }
         return files.allSatisfy { file in
             guard let asset = file.asset,
@@ -58,5 +58,12 @@ nonisolated struct NemotronInstallationIdentity: Codable, Equatable {
             else { return false }
             return size.int64Value == asset.byteSize
         }
+    }
+
+    private func isCompatible(with expected: Self) -> Bool {
+        if self == expected { return true }
+        return expected.runtimePackageID == NemotronTranscriptionClient.runtimePackageID
+            && runtimePackageID == "fluidaudio-0.17.7-nemotron-english-2240ms"
+            && modelID == expected.modelID && version == expected.version && files == expected.files
     }
 }
