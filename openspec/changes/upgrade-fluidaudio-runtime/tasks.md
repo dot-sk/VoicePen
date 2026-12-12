@@ -13,4 +13,4 @@
 ## 3. Integration verification
 
 - [x] 3.1 Run strict change validation, make test and make build with isolated build outputs.
-- [ ] 3.2 Compare old and new inference speed, memory and output on identical fixtures before publication, coordinated by the parent agent.
+- [x] 3.2 Compare old and new inference speed, memory and output on identical fixtures before publication.
