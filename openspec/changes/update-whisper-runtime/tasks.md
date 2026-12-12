@@ -9,4 +9,4 @@
 
 - [x] 2.1 Run strict OpenSpec validation and make test.
 - [x] 2.2 Build the app with an isolated derived-data directory.
-- [ ] 2.3 Compare native inference performance and quality against the previous runtime on identical models and inputs before publication.
+- [x] 2.3 Compare native inference performance and quality against the previous runtime on identical models and inputs before publication.
