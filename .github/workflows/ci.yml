@@ -31,7 +31,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -80,10 +80,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "24"
 
@@ -102,10 +102,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "24"
 
@@ -122,7 +122,7 @@ jobs:
           xcrun swift-format --version
 
       - name: Restore Swift build cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             .build
@@ -153,7 +153,7 @@ jobs:
 
     steps:
       - name: Checkout exact release head
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
 
@@ -172,7 +172,7 @@ jobs:
         run: make package CODESIGN_IDENTITY=-
 
       - name: Upload immutable release candidate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: VoicePen-release-candidate-${{ github.event.pull_request.head.sha }}
           path: /private/tmp/VoicePenDerivedData/Package/VoicePen-macOS-unsigned.zip
@@ -188,7 +188,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Select Xcode
         run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
@@ -199,7 +199,7 @@ jobs:
           swift --version
 
       - name: Restore Swift build cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             .build
