@@ -131,9 +131,7 @@ jobs:
             ~/Library/org.swift.swiftpm
             ~/Library/Caches/org.swift.swiftpm
             /private/tmp/VoicePenDerivedData/SourcePackages
-          key: ${{ runner.os }}-${{ runner.arch }}-swift-${{ hashFiles('Package.swift', 'Package.resolved', 'VoicePen.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-swift-
+          key: ${{ runner.os }}-${{ runner.arch }}-swift-${{ hashFiles('Package.swift', 'Vendor/*/Package.swift', 'Package.resolved', 'VoicePen.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
       - name: Install lint tools
         run: brew install swiftlint
@@ -208,9 +206,7 @@ jobs:
             ~/Library/Caches/org.swift.swiftpm
             /private/tmp/VoicePenDerivedData/SourcePackages
             /private/tmp/VoicePenDerivedData/Build/Intermediates.noindex
-          key: ${{ runner.os }}-${{ runner.arch }}-swift-${{ hashFiles('Package.swift', 'Package.resolved', 'VoicePen.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-swift-
+          key: ${{ runner.os }}-${{ runner.arch }}-swift-${{ hashFiles('Package.swift', 'Vendor/*/Package.swift', 'Package.resolved', 'VoicePen.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
       - name: Install Periphery
         run: brew install peripheryapp/periphery/periphery
