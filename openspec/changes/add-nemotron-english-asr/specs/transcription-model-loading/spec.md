@@ -2,7 +2,7 @@
 
 ### Requirement: Nemotron recognizes complete recordings locally
 
-VoicePen SHALL run the selected English Nemotron model through the packaged native runtime after capture has stopped and return only the completed transcript through the ordinary normalization, final insertion and history workflow. It SHALL read the complete prepared audio, including final partial read buffers. Model loading and inference SHALL not block app-facing state updates. Prepared requests SHALL retain their captured model, serialize access to mutable recognition state and start each recording with fresh decoder state.
+After capture stops, VoicePen SHALL run selected English Nemotron locally through the packaged native runtime on all prepared audio including final partial buffers. Only the completed transcript enters normal normalization, insertion and history. Loading and inference SHALL keep app state responsive. Each request retains its captured model, serializes mutable recognition state and starts with fresh decoder state.
 
 #### Scenario: Recognize a complete recording
 

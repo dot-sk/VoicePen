@@ -102,7 +102,7 @@ VoicePen SHALL log model-load start, shared-load wait, completion, cancellation 
 
 ### Requirement: GigaAM participates in shared model readiness
 
-GigaAM warmup, dictation, and Meeting requests SHALL share tracked loading by exact model/package identity and serialize native inference through the selected backend's shared service. Requester timeout or cancellation SHALL NOT abandon an uncooperative native load or start a duplicate. A late result for an old selection SHALL NOT publish readiness for the new selection. Inactive model resources SHALL be released after their last captured request finishes; model changes SHALL NOT release resources still in use.
+GigaAM warmup, dictation and Meetings SHALL share tracked loads by exact model/package identity and serialize inference through the shared backend. Timeout or cancellation SHALL neither abandon an uncooperative load nor duplicate it. Stale completions cannot publish readiness for another selection. Release inactive model resources after the last captured request finishes, never while in use.
 
 #### Scenario: Warmup and both workflows request cold GigaAM
 

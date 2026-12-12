@@ -404,6 +404,11 @@ final class MeetingRecordingStore {
             return
         }
 
+        if error is CoreAudioMicrophoneCaptureError || error is RecordingError || (error as? MeetingRecordingError) == .captureTimedOut {
+            environment.refreshBaseState()
+            environment.setErrorMessage(error.localizedDescription)
+            return
+        }
         environment.presentError(error)
     }
 

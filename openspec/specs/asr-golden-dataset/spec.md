@@ -8,7 +8,7 @@ Build a private, manually verified audio/reference corpus so recognition experim
 
 ### Requirement: Prepare a private draft corpus
 
-The tooling SHALL prepare local copies of long saved dictations and draft reference text without modifying the source recordings or application database. Selection SHALL respect the configured minimum duration measured from audio samples and SHALL NOT fill the corpus with shorter examples. Possible repetition indicators SHALL be labeled as review hints, not proven recognition errors. It SHALL record audio fingerprints and whether inputs are already processed. Generated personal data SHALL be excluded from Git.
+The tooling SHALL copy long saved dictations locally and draft reference text without modifying recordings or the app database. It SHALL enforce the configured minimum duration measured from samples, never adding shorter examples. It SHALL flag possible repetitions only as review hints and record audio fingerprints and prior processing status. Generated personal data SHALL stay out of Git.
 
 #### Scenario: Prepare saved dictations
 - **WHEN** the user prepares a corpus from available saved dictations

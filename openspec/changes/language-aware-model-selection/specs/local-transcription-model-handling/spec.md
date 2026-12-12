@@ -2,9 +2,7 @@
 
 ### Requirement: Language selection can choose a compatible recognizer
 
-VoicePen SHALL keep the global language selector available in Settings and the tray regardless of the selected backend. The selector SHALL show the user's selected language independently of the native decoder's effective language. This supersedes model-specific fixed-language control restrictions; native Nemotron remains English-only and GigaAM remains automatic CTC.
-
-When a language is selected, VoicePen SHALL first restore the last-used compatible model remembered for that particular language, even when the current model supports it too. This SHALL apply equally to English and Russian. A remembered model whose files are missing SHALL remain selected with normal missing-model readiness. If no valid remembered model exists, VoicePen SHALL keep a compatible current model, then prefer the installed recommended model, the first installed compatible model, and finally a compatible recommended or first available model. It SHALL NOT download models automatically. System language SHALL resolve to the current locale for compatibility; Auto-detect SHALL require a multilingual model. Explicit selection of an incompatible model SHALL choose its supported language while remembering the outgoing language/model pair. Other decoding preferences SHALL remain unchanged.
+Settings and tray SHALL always expose the chosen language independently of effective decoding, overriding fixed selector restrictions. Nemotron stays English-only and GigaAM automatic CTC. For every language, prefer the last compatible model used, then the current compatible model, installed recommendation, first compatible installation, compatible recommendation or first compatible option. Never auto-download or change other decoding preferences.
 
 #### Scenario: Return to Russian from Nemotron
 

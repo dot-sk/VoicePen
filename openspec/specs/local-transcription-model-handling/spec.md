@@ -8,15 +8,7 @@ VoicePen needs usable offline transcription while model files are large, backend
 
 ### Requirement: Local Transcription And Model Handling
 
-VoicePen SHALL preserve the behavior contract for this capability.
-
-VoicePen loads a bundled model manifest, presents compatible local models with
-plain-language selection names, selects a compatible local model, routes
-transcription and downloads by backend, checks required artifacts, supports
-proxy settings for model downloads, retires obsolete model selections and
-app-managed downloads, and reports acceleration diagnostics. It does not
-provide cloud fallback transcription, automatic downloads without confirmation,
-or public model marketplace behavior.
+VoicePen SHALL load a bundled manifest, offer compatible local models with plain-language names, select a compatible model, route transcription and downloads by backend, verify required artifacts, support download proxies, retire obsolete selections and app-managed downloads, and report acceleration diagnostics. Cloud fallback, unconfirmed automatic downloads and public model marketplaces are excluded.
 
 #### Scenario: Saved selected model is missing or incompatible
 
@@ -160,14 +152,7 @@ or public model marketplace behavior.
 
 ### Requirement: User can select a local decoding profile
 
-VoicePen SHALL expose one global local-decoding profile control in the
-Recognition section of Model settings. For a model supporting configurable
-decoding, the control SHALL provide the existing standard greedy profile and an
-opt-in maximum-quality profile that uses multi-candidate beam-search decoding.
-The selected preference SHALL apply to future push-to-talk and Meeting requests
-when supported, without changing the selected model or downloading additional
-artifacts. For GigaAM, the control SHALL show effective greedy CTC as fixed and
-retain the saved preference for models that support it.
+VoicePen SHALL offer one global profile in Model settings under Recognition. Supported models use standard greedy or opt-in maximum-quality multi-candidate beam search for future dictation and Meeting requests. Changes SHALL leave the model selected and require no extra downloads. GigaAM shows fixed greedy CTC and preserves the preference for supported models.
 
 #### Scenario: No decoding profile has been selected
 
@@ -302,7 +287,7 @@ VoicePen SHALL offer the accepted GigaAM Multilingual 600M F16 model in the exis
 
 ### Requirement: GigaAM installation uses verified model delivery
 
-GigaAM SHALL use the existing confirmed local-model download lifecycle, proxy configuration, progress, cancellation, timeout, and retry behavior. The distributable manifest SHALL identify the accepted immutable model-assets release URL, exact size, and SHA-256. Installation SHALL become ready only after verification and atomic completion. Partial, canceled, or corrupt downloads SHALL remain retryable without deleting other models. Deleting GigaAM SHALL release its idle native resources and remove only its app-managed files; deletion SHALL be unavailable while those files are in use.
+GigaAM SHALL reuse confirmed model downloads, proxies, progress, cancellation, timeout and retry. The distributable manifest SHALL pin an immutable accepted release URL, size and SHA-256. Readiness requires verification and atomic completion. Partial, canceled or corrupt downloads remain retryable without deleting other models. Deletion SHALL reject active use, release idle native resources and remove only managed GigaAM files.
 
 #### Scenario: Install the selected GigaAM model
 
@@ -331,7 +316,7 @@ GigaAM SHALL use the existing confirmed local-model download lifecycle, proxy co
 
 ### Requirement: GigaAM controls describe effective recognition capabilities
 
-VoicePen SHALL expose automatic multilingual recognition and greedy CTC for GigaAM. Forced-language selection, beam-search decoding, decoder glossary prompting and VAD SHALL remain unavailable. Meeting timecodes and speaker labeling SHALL use the effective timing capability when aligned token positions are available. Settings and tray-language actions SHALL agree on availability. VoicePen SHALL retain saved preferences for supported models and identify effective settings separately without forwarding unsupported native options.
+VoicePen SHALL expose automatic multilingual recognition and greedy CTC for GigaAM. Forced language, beam search, decoder glossary prompts and VAD remain unavailable. Meeting timecodes and speaker labeling SHALL use timing from aligned tokens when available. Settings and tray language actions SHALL agree. VoicePen SHALL retain saved preferences, identify effective settings separately and omit unsupported native options.
 
 #### Scenario: Select GigaAM with saved Whisper preferences
 

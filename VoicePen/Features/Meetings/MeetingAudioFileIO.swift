@@ -356,6 +356,7 @@ nonisolated final class MeetingAudioBufferFileSink: @unchecked Sendable {
     private let lock = NSLock()
     private let audioFileIO: MeetingAudioFileIO
     private let inputFormat: AVAudioFormat
+    private let meterEnabled: Bool
     private let writer: MeetingAudioBufferWriting
     private var didWriteSamples = false
     private var didFinish = false
@@ -367,7 +368,8 @@ nonisolated final class MeetingAudioBufferFileSink: @unchecked Sendable {
         source: MeetingSourceKind,
         outputURL: URL,
         format inputFormat: AVAudioFormat,
-        audioFileIO: MeetingAudioFileIO = AVFoundationMeetingAudioFileIO()
+        audioFileIO: MeetingAudioFileIO = AVFoundationMeetingAudioFileIO(),
+        meterEnabled: Bool = true
     ) throws {
         let outputFormat = try audioFileIO.storageFormat()
         let writer: ExtendedAudioFileWriter
@@ -387,6 +389,7 @@ nonisolated final class MeetingAudioBufferFileSink: @unchecked Sendable {
         self.outputURL = outputURL
         self.audioFileIO = audioFileIO
         self.inputFormat = inputFormat
+        self.meterEnabled = meterEnabled
         self.writer = writer
     }
 
@@ -395,12 +398,14 @@ nonisolated final class MeetingAudioBufferFileSink: @unchecked Sendable {
         outputURL: URL,
         format inputFormat: AVAudioFormat,
         audioFileIO: MeetingAudioFileIO = AVFoundationMeetingAudioFileIO(),
-        writer: MeetingAudioBufferWriting
+        writer: MeetingAudioBufferWriting,
+        meterEnabled: Bool = true
     ) {
         self.source = source
         self.outputURL = outputURL
         self.audioFileIO = audioFileIO
         self.inputFormat = inputFormat
+        self.meterEnabled = meterEnabled
         self.writer = writer
     }
 
@@ -442,7 +447,7 @@ nonisolated final class MeetingAudioBufferFileSink: @unchecked Sendable {
             try writer.write(buffer)
             didWriteSamples = true
             acceptedDuration += Double(buffer.frameLength) / buffer.format.sampleRate
-            latestLevel = audioFileIO.normalizedLevel(from: buffer)
+            if meterEnabled { latestLevel = audioFileIO.normalizedLevel(from: buffer) }
         } catch {
             throw recordFailure(
                 MeetingRecordingError.captureFailed(

@@ -5,6 +5,7 @@ final class MeetingPipeline {
     private static let asrProgressFractionWhenDiarizing = 0.85
     private static let finishingProgressFractionWhenDiarizing = 0.98
 
+    private let microphoneDenoiserProvider: @MainActor () -> (any MicrophoneDenoising)?
     private let recorder: MeetingRecordingClient
     private let audioPreprocessor: AudioPreprocessingClient
     private let voiceLevelingProcessor: VoiceLevelingProcessor
@@ -32,6 +33,7 @@ final class MeetingPipeline {
 
     init(
         recorder: MeetingRecordingClient,
+        microphoneDenoiserProvider: @escaping @MainActor () -> (any MicrophoneDenoising)? = { nil },
         audioPreprocessor: AudioPreprocessingClient = PassthroughAudioPreprocessingClient(),
         voiceLevelingProcessor: VoiceLevelingProcessor = PassthroughVoiceLevelingProcessor(),
         chunker: MeetingAudioChunker = PassthroughMeetingAudioChunker(),
@@ -54,6 +56,7 @@ final class MeetingPipeline {
         nowProvider: @escaping () -> Date = Date.init,
         fileManager: FileManager = .default
     ) {
+        self.microphoneDenoiserProvider = microphoneDenoiserProvider
         self.recorder = recorder
         self.audioPreprocessor = audioPreprocessor
         self.voiceLevelingProcessor = voiceLevelingProcessor
@@ -114,7 +117,7 @@ final class MeetingPipeline {
         do {
             let processingDuration = Self.processingDuration(for: recording)
             let chunkingResult = try await chunker.master(
-                recording.chunks,
+                recording.transcriptionChunks ?? recording.chunks,
                 duration: processingDuration
             )
             cleanupURLs.append(contentsOf: chunkingResult.temporaryURLs)
@@ -175,12 +178,17 @@ final class MeetingPipeline {
             duration: recoveryAudio.duration
         )
 
+        let denoiser = await MainActor.run { microphoneDenoiserProvider() }
         var cleanupURLs: [URL] = []
         do {
             let meetingDiarizationBackend = await MainActor.run { meetingDiarizationBackendProvider() }
             let processingDuration = Self.processingDuration(for: recording)
+            let prepared = try await MeetingMicrophoneRecoveryProcessor.prepare(
+                recording.chunks, denoiser: denoiser, audioFileIO: audioFileIO
+            )
+            cleanupURLs.append(contentsOf: prepared.temporaryURLs)
             let chunkingResult = try await chunker.master(
-                recording.chunks,
+                prepared.chunks,
                 duration: processingDuration
             )
             cleanupURLs.append(contentsOf: chunkingResult.temporaryURLs)
