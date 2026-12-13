@@ -25,4 +25,4 @@ VoicePen needs formatted Russian and English dictation with mixed-language terms
 
 ## Impact
 
-Affects the isolated native package, asset manifest, saved model references, Swift adapter, diagnostics and tests. The research benchmark is independent of app rollout. No publishing, streaming, new ASR service or change to the recommended Whisper model.
+Affects the isolated native package, asset manifest, saved model references, Swift adapter, diagnostics and tests. The research benchmark is independent of app rollout. Model assets were published under separate authorization. No app release, streaming, new ASR service or change to the recommended Whisper model.

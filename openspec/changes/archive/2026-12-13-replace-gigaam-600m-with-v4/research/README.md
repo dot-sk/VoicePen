@@ -5,7 +5,7 @@ Run from the VoicePen root on Apple Silicon with Xcode, uv, the prepared 600M XC
 ## Run
 
 ```sh
-R=openspec/changes/replace-gigaam-600m-with-v4/research
+R=openspec/changes/archive/2026-12-13-replace-gigaam-600m-with-v4/research
 P=.local/asr-quality/v4-probe
 # Fresh workspace only. Skip when the probe already exists.
 sh "$R/prepare.sh"
@@ -14,7 +14,7 @@ sh "$R/prepare.sh"
 Preparation downloads pinned official weights and transcribe.cpp sources, checks inputs, converts the E2E head, and builds both clients. No app installation or settings change. To rebuild clients alone use `sh "$R/build-clients.sh"`.
 
 ```sh
-R=openspec/changes/replace-gigaam-600m-with-v4/research
+R=openspec/changes/archive/2026-12-13-replace-gigaam-600m-with-v4/research
 P=.local/asr-quality/v4-probe
 uv run --no-project --python 3.13 --with soundfile==0.14.0 --with jiwer==4.0.0 python -B "$R/test_perftest.py"
 uv run --no-project --python 3.13 --with soundfile==0.14.0 --with jiwer==4.0.0 python "$R/perftest.py" --public --output "$P/public-1"
@@ -52,7 +52,7 @@ Run after the public benchmark from the repository root. The upstream Python env
 ```sh
 P="$PWD/.local/asr-quality/v4-probe"
 S="$P/transcribe.cpp-1690f28829bb5690de013b5b9b9d1c387b373209"
-R=openspec/changes/replace-gigaam-600m-with-v4/research
+R=openspec/changes/archive/2026-12-13-replace-gigaam-600m-with-v4/research
 uv sync --project "$S/scripts/envs/gigaam-v4" --frozen --python 3.12
 "$S/scripts/envs/gigaam-v4/.venv/bin/python" "$R/reference.py" > "$P/reference.jsonl"
 cp "$R/public.json" "$S/samples/public.json"
@@ -64,3 +64,26 @@ python3 "$R/check_public.py"
 ```
 
 With the packaged v4 runtime, the Swift debug test measured median warm calls of 51, 108, 300, 100 and 315 ms in table order, including file reading. The median difference between adapter wall time and the sum of reported native stages was 63 ms. All five outputs matched both unpatched native variants exactly. Four matched official E2E exactly. On dots, the full-context reference used a dash where the windowed candidate changed punctuation. All words matched. This measures agreement, not human-reference accuracy.
+
+## Archive diagnostic, 2026-12-13
+
+Apple M1 Max, 27 distinct production dictations totaling 550.776 seconds. Within each duration band (2–10 s, 10–25 s, 25 s and above), take the nine latest usable mono 16 kHz recordings with Cyrillic in the archived Whisper Q8 raw transcript. Use each saved WAV directly. The original human-reviewed snapshot was unavailable. The scores below measure disagreement with independent machine transcripts and cannot establish human accuracy or authorize release.
+
+One excluded warmup and three timed Metal calls per native model and recording, four threads, rotating order. All 243 calls passed. Speed uses total duration divided by summed per-recording warm medians. Load is median process model load. RSS is process peak and excludes some GPU allocations. Official E2E ran separately on the same WAVs as a full-context text reference.
+
+| Model | Speed | Median warm ms | Load ms | Peak RSS MiB | Base WER/CER % | Aliases WER/CER % |
+|---|---:|---:|---:|---:|---:|---:|
+| 600M F16 | 130.20× | 86.85 | 3525 | 1247 | 14.16 / 9.10 | 12.04 / 6.41 |
+| v4 F16 | 296.21× | 41.50 | 110 | 157 | 11.87 / 7.87 | 10.67 / 6.18 |
+| v4 Q8_0 | 285.31× | 42.17 | 97 | 159 | 12.02 / 8.00 | 10.82 / 6.31 |
+| Official v4 | — | — | — | — | 12.48 / 7.90 | 11.28 / 6.21 |
+
+Both hesitation-filtered protocols produced the same scores as their unfiltered counterparts. Q8_0 was faster than 600M on every recording. Q8_0 matched F16 exactly on 23/27 and official v4 on 20/27 (24 and 21 after base normalization). All 18 recordings under 25 seconds matched across all v4 variants. All v4 outputs started uppercase and ended with punctuation, compared with zero for 600M. Text review found stronger Russian phrasing and some English technical terms, but also transliteration, missing terms and a material version/ordinal merge in Q8_0. The association with longer recordings does not isolate a cause. No transcript excerpts or audio are included here.
+
+For a separate diagnostic snapshot with 27 entries containing id, audio, sha256, duration and reference, pin its digest before evaluation. Keep the snapshot, WAVs and all outputs under a private ignored directory. Use the same environments as above.
+
+```sh
+uv run --no-project --python 3.13 --with soundfile==0.14.0 --with jiwer==4.0.0 python "$R/perftest.py" --archive "$DATASET" --archive-sha256 "$DIGEST" --output "$OUT/native"
+"$S/scripts/envs/gigaam-v4/.venv/bin/python" "$R/reference.py" --dataset "$DATASET" --sha256 "$DIGEST" > "$OUT/official.jsonl"
+uv run --no-project --python 3.13 --with soundfile==0.14.0 --with jiwer==4.0.0 python "$R/compare_reference.py" "$DATASET" "$DIGEST" "$OUT/native" "$OUT/official.jsonl" > "$OUT/comparison.json"
+```
