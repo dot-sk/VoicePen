@@ -36,6 +36,8 @@
 - [x] 5.1 Run openspec validate migrate-nemotron-asr-to-ggml --strict, make test, make build and git diff --check. Confirm the application target and test package both use the accepted runtime.
 - [x] 5.2 Run the hosted native acceptance and upgrade suites against the final manifest. Confirm dictation, Meetings, diarization and model switching pass together and no private fixtures, transcripts or model binaries enter Git.
 
+- [x] 5.3 Run GigaAMLifecycleTests and NemotronRecoveryTests with a constrained cooperative pool to verify progress during synchronous native work.
+
 ## Verification
 
 - Docs/evaluate-nemotron-ggml.md and Docs/model-assets/nemotron-english-acceptance.json record Release acceptance. Both short regressions passed with and without trailing silence. Hosted scores were 92/96, 152/160, 242/251, 0/441 negative texts, 50/1150 word edits, 436 ms median verified reload.

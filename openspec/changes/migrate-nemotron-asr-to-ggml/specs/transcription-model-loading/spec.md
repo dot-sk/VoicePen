@@ -32,3 +32,8 @@ VoicePen SHALL isolate GigaAM and Nemotron loads by model revision, artifact and
 
 - **WHEN** repeated GigaAM, Nemotron and Whisper requests execute in different orders in the same process
 - **THEN** each uses its own decoder state, options, output and history metadata, and the same input retains its standalone result for the same profile
+
+#### Scenario: Cancellation while native work blocks
+
+- **WHEN** a synchronous model load or decode blocks on a system with limited worker threads
+- **THEN** cancellation and queued requests can still make progress while the active native call retains its lease and execution slot until it returns

@@ -59,6 +59,15 @@ nonisolated private final class TranscribeContextLease: @unchecked Sendable {
 }
 
 actor TranscribeTranscriptionClient: WhisperCppTranscribing {
+    // A blocking native call must leave Swift workers available for cancellation and load waiters.
+    private static func runNative<Value: Sendable>(_ operation: @escaping @Sendable () throws -> Value) async -> Result<Value, Error> {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: Result(catching: operation))
+            }
+        }
+    }
+
     enum LoadEvent: Sendable { case started, joined, completed, failed, waiterCanceled }
     typealias ContextLoader = @Sendable (String, ModelManifestModel) throws -> TranscribeLoadedContext
     private struct Load {
@@ -121,7 +130,7 @@ actor TranscribeTranscriptionClient: WhisperCppTranscribing {
                 let ticket = try await gate.acquire()
                 do {
                     try Task.checkCancellation()
-                    let result = try await Task.detached(priority: .utility) {
+                    let result = try await Self.runNative {
                         if token.isCanceled { throw CancellationError() }
                         let samples = try readSamples(request.audioURL)
                         guard !samples.isEmpty, samples.count <= Int(Int32.max), samples.allSatisfy(\.isFinite) else { throw TranscribeError.invalidAudio }
@@ -134,7 +143,7 @@ actor TranscribeTranscriptionClient: WhisperCppTranscribing {
                         let recovery = try lease.context.transcribe(NemotronRecoveryPolicy.inputWithContext(samples), token, false)
                         if token.isCanceled { throw CancellationError() }
                         return NemotronRecoveryPolicy.result(first: first, recovery: recovery, originalSampleCount: samples.count)
-                    }.value
+                    }.get()
                     await gate.release(ticket)
                     try Task.checkCancellation()
                     if let diagnostics = result.executionDiagnostics { diagnosticsStore.update(modelID: model.id, diagnostics: diagnostics) }
@@ -207,7 +216,7 @@ actor TranscribeTranscriptionClient: WhisperCppTranscribing {
                 let result: Result<TranscribeLoadedContext, Error>
                 do {
                     let ticket = try await gate.acquire()
-                    let nativeResult = await Task.detached(priority: .utility) { try loader(modelURL.path, model) }.result
+                    let nativeResult = await Self.runNative { try loader(modelURL.path, model) }
                     await gate.release(ticket)
                     result = nativeResult
                 } catch { result = .failure(error) }
