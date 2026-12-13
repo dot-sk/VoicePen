@@ -82,8 +82,8 @@ VoicePen SHALL load a bundled manifest, offer compatible local models with plain
 
 #### Scenario: Downloads a transcription model
 
-- **WHEN** VoicePen downloads a transcription model
-- **THEN** every runtime model URL shall use the dedicated immutable GitHub model-assets release rather than Hugging Face.
+- **WHEN** VoicePen downloads a Whisper model
+- **THEN** every runtime model URL shall use the dedicated immutable GitHub model-assets release.
 
 #### Scenario: Downloads a transcription model artifact
 
@@ -135,10 +135,10 @@ VoicePen SHALL load a bundled manifest, offer compatible local models with plain
 - **WHEN** a model download does not complete within the download timeout
 - **THEN** VoicePen shall cancel the download, leave the downloading state, keep the model retryable, and surface a timeout error.
 
-#### Scenario: Shall treat bundled local ASR models as timestamp-capable and route timestamp requests through the
+#### Scenario: Route timestamps for supported local recognizers
 
-- **WHEN** this capability applies
-- **THEN** VoicePen shall treat bundled local ASR models as timestamp-capable and route timestamp requests through the selected backend.
+- **WHEN** timestamps are requested for a bundled local recognizer other than Nemotron
+- **THEN** VoicePen SHALL route the timestamp request through the selected backend.
 
 #### Scenario: Proxy settings exist in the local environment settings file
 
@@ -152,7 +152,7 @@ VoicePen SHALL load a bundled manifest, offer compatible local models with plain
 
 ### Requirement: User can select a local decoding profile
 
-VoicePen SHALL offer one global profile in Model settings under Recognition. Supported models use standard greedy or opt-in maximum-quality multi-candidate beam search for future dictation and Meeting requests. Changes SHALL leave the model selected and require no extra downloads. GigaAM shows fixed greedy CTC and preserves the preference for supported models.
+VoicePen SHALL offer one global profile in Model settings under Recognition. Supported models use standard greedy or opt-in maximum-quality multi-candidate beam search for future dictation and Meeting requests. Changes SHALL leave the model selected and require no extra downloads. GigaAM shows fixed greedy RNN-T and preserves the preference for supported models.
 
 #### Scenario: No decoding profile has been selected
 
@@ -222,7 +222,7 @@ VoicePen SHALL surface Metal initialization failures rather than silently execut
 
 ### Requirement: GigaAM effective timing capability is distinct from native timestamp output
 
-VoicePen SHALL allow Meeting timecodes and speaker labeling with GigaAM when its accepted native package provides aligned token positions, while continuing to report that the native backend has no direct segment or word timestamp output. Unsupported GigaAM decoding controls SHALL remain unavailable.
+VoicePen SHALL allow Meeting timecodes and speaker labeling with GigaAM using v4 native token timestamps, reporting token granularity without claiming direct word or segment output. Unsupported GigaAM decoding controls SHALL remain unavailable.
 
 #### Scenario: GigaAM selected with saved Meeting timing preferences
 
@@ -268,31 +268,51 @@ individual file read as the end of a complete recording.
 
 ### Requirement: GigaAM is an optional selectable local model
 
-VoicePen SHALL offer the accepted GigaAM Multilingual 600M F16 model in the existing local-model selector on supported Apple Silicon systems. Selection SHALL use the shared persistent settings path. Adding GigaAM SHALL preserve valid existing selections, the recommended Whisper model, and installed Whisper artifacts. Missing GigaAM weights SHALL remain a missing-model state, not an incompatible selection or a reason to download automatically.
+VoicePen SHALL offer exactly one GigaAM model on supported Apple Silicon systems, GigaAM v4 E2E RNN-T. It SHALL persist its selection through shared settings, migrate saved 600M choices to v4 once, preserve unrelated selections, recommended Whisper, history and unrelated files, and require confirmed installation when v4 is missing.
 
 #### Scenario: Select GigaAM in Model settings
 
-- **WHEN** a user selects GigaAM Multilingual 600M F16 from the existing model selector
-- **THEN** VoicePen persists that selection, shows its actual model details and installation state, and uses it for future prepared transcription requests
+- **WHEN** a user selects v4
+- **THEN** the selector shows its actual installation state and future requests use only verified v4 weights, remaining blocked while missing
 
 #### Scenario: Restart with a valid GigaAM selection
 
-- **WHEN** VoicePen restarts with a valid saved GigaAM selection whose weights are missing
-- **THEN** it retains that selection, reports the model as missing, and requires confirmed installation before dictation can start
+- **WHEN** VoicePen starts with v4 selected and no matching weights
+- **THEN** it retains that choice and requires confirmed installation before recognition
+
+#### Scenario: Upgrade from 600M
+
+- **WHEN** active or remembered model choices refer to 600M and only legacy weights exist
+- **THEN** those choices resolve to v4 across restarts without a second GigaAM option, automatic download, old marker reuse or premature deletion of old files
+
+#### Scenario: Retire obsolete managed weights
+
+- **WHEN** v4 installation has been verified and no legacy operation is active
+- **THEN** VoicePen removes only managed 600M artifacts and retries interrupted cleanup safely on restart, preserving unknown files, other models and history
+
+#### Scenario: Replacement is interrupted
+
+- **WHEN** v4 installation fails, is canceled or remains unverified
+- **THEN** old files are left untouched but cannot be selected, loaded or treated as a v4 installation
 
 #### Scenario: Upgrade with an existing Whisper selection
 
-- **WHEN** an existing user starts the version that adds GigaAM
-- **THEN** the valid Whisper selection, recommended model, and installed Whisper files remain unchanged
+- **WHEN** an installed Whisper or Nemotron model is selected on upgrade
+- **THEN** that selection, its installation and Whisper recommendation remain unchanged
 
 ### Requirement: GigaAM installation uses verified model delivery
 
-GigaAM SHALL reuse confirmed model downloads, proxies, progress, cancellation, timeout and retry. The distributable manifest SHALL pin an immutable accepted release URL, size and SHA-256. Readiness requires verification and atomic completion. Partial, canceled or corrupt downloads remain retryable without deleting other models. Deletion SHALL reject active use, release idle native resources and remove only managed GigaAM files.
+GigaAM SHALL reuse confirmed model downloads, proxies, progress, cancellation, timeout and retry. The distributable manifest SHALL pin a versioned VoicePen GitHub Releases URL, size and SHA-256. Readiness requires verification and atomic completion. Partial, canceled or corrupt downloads remain retryable without deleting other models. Deletion SHALL reject active use, release idle native resources and remove only managed GigaAM files.
 
 #### Scenario: Install the selected GigaAM model
 
 - **WHEN** a user confirms downloading the selected GigaAM model
-- **THEN** VoicePen downloads through configured proxies, reports progress, validates the immutable artifact, and marks only the completed installation as available for loading
+- **THEN** VoicePen downloads through configured proxies, reports progress, verifies the size and SHA-256 of the GitHub asset without contacting Hugging Face, and marks only the completed installation as available for loading
+
+#### Scenario: Reject an unexpected GigaAM source
+
+- **WHEN** a bundled GigaAM entry points to another repository, host, release tag or file
+- **THEN** VoicePen rejects the manifest before starting a download
 
 #### Scenario: GigaAM download fails verification or is interrupted
 
@@ -316,12 +336,12 @@ GigaAM SHALL reuse confirmed model downloads, proxies, progress, cancellation, t
 
 ### Requirement: GigaAM controls describe effective recognition capabilities
 
-VoicePen SHALL expose automatic multilingual recognition and greedy CTC for GigaAM. Forced language, beam search, decoder glossary prompts and VAD remain unavailable. Meeting timecodes and speaker labeling SHALL use timing from aligned tokens when available. Settings and tray language actions SHALL agree. VoicePen SHALL retain saved preferences, identify effective settings separately and omit unsupported native options.
+VoicePen SHALL expose automatic Russian and English recognition and greedy RNN-T for GigaAM. Forced language, beam search, decoder glossary prompts and VAD remain unavailable. Meeting timecodes and speaker labeling SHALL use timing from aligned tokens when available. Settings and tray language actions SHALL agree. VoicePen SHALL retain saved preferences, identify effective settings separately and omit unsupported native options.
 
 #### Scenario: Select GigaAM with saved Whisper preferences
 
 - **WHEN** GigaAM becomes selected while a fixed language, maximum-quality decoding, timecodes, or diarization preference is saved
-- **THEN** VoicePen preserves those preferences, uses automatic multilingual greedy CTC, applies supported Meeting timing preferences, and submits no unsupported native options
+- **THEN** VoicePen preserves those preferences, uses automatic Russian and English greedy RNN-T, applies supported Meeting timing preferences, and submits no unsupported native options
 
 #### Scenario: Return to Whisper
 
@@ -340,9 +360,124 @@ GigaAM diagnostics SHALL identify the model and package versions, installation s
 #### Scenario: Copy diagnostics after GigaAM recognition
 
 - **WHEN** the user copies model diagnostics after GigaAM runs
-- **THEN** the report identifies the exact model/package, Metal encoder, host CTC head, window policy, and effective greedy/automatic settings and timing capability
+- **THEN** the report identifies the exact model/package, Metal encoder, actual RNN-T decoder placement, window policy, and effective greedy/automatic settings and timing capability
 
 #### Scenario: GigaAM Metal resources are unavailable
 
 - **WHEN** the required Metal device or packaged resources cannot execute GigaAM
 - **THEN** VoicePen surfaces a retryable backend error without a successful fallback transcript or ready state
+
+### Requirement: Nemotron English is an optional local recognizer
+
+VoicePen SHALL offer Nemotron Speech English 0.6B in the persistent model selector, preserving valid selections, the recommended Whisper model, other installations and their preferences. Nemotron SHALL use English greedy RNNT without decoder glossary prompts, configurable decoding, VAD or timestamps.
+
+#### Scenario: Select Nemotron with saved multilingual preferences
+
+- **WHEN** the user selects Nemotron while another recognition language or decoding profile is saved
+- **THEN** the model selection persists and future requests use English greedy RNNT while settings, tray actions and diagnostics show the effective capabilities without overwriting saved preferences
+
+#### Scenario: Restart or switch away from Nemotron
+
+- **WHEN** VoicePen restarts with a missing Nemotron installation or the user selects another recognizer
+- **THEN** the missing Nemotron selection is retained until installation or the other recognizer's saved preferences become effective respectively
+
+### Requirement: Nemotron installation uses verified immutable upstream files
+
+Nemotron SHALL reuse confirmed proxy-aware downloads, progress, cancellation, timeout and retry. As an exception to GitHub-only delivery, pin an immutable Hugging Face revision, exact sizes and SHA-256 in the bundled manifest. Readiness requires a complete compatible installation. Failed, canceled or corrupt downloads remain retryable. Deletion SHALL reject active use, release idle resources and remove only managed Nemotron files.
+
+#### Scenario: Install Nemotron
+
+- **WHEN** the user confirms installing Nemotron
+- **THEN** VoicePen verifies every required file and records the completed installation identity before reporting readiness
+
+#### Scenario: Installation is partial or incompatible
+
+- **WHEN** required files are missing, the installation identity differs, or a download fails verification or is canceled
+- **THEN** VoicePen reports the model as missing or incompatible, permits retry and preserves other models
+
+#### Scenario: Delete Nemotron
+
+- **WHEN** deletion is requested while the model is idle or has an active prepared request
+- **THEN** idle resources and managed files can be released, while active use prevents deletion
+
+### Requirement: Nemotron finalizes with silent trailing context
+
+Every Nemotron English workflow SHALL feed all original audio, then 2.24 seconds of synthetic silence before final decoding without waiting in real time. At any length, preserve source and saved recordings, duration and original sample count. Leave other recognizers unchanged. Check cancellation before and after added inference and provide a fresh session after success, failure or cancellation.
+
+#### Scenario: Short speech needs final context
+
+- **WHEN** an English word recording that previously decoded to blank is transcribed with Nemotron
+- **THEN** the silent tail allows final decoding while all original samples are submitted and original file contents and sample counts remain unchanged
+
+#### Scenario: Input ends at a chunk boundary
+
+- **WHEN** Nemotron receives a recording ending exactly on its native chunk boundary
+- **THEN** it still receives the full additional silent context before final decoding
+
+#### Scenario: Silence or longer speech is transcribed
+
+- **WHEN** Nemotron transcribes a silence-only recording or a known longer English recording
+- **THEN** finalization keeps the silence result empty and preserves the longer recording's expected speech without repeating a trailing word
+
+#### Scenario: Cancel and retry
+
+- **WHEN** Nemotron transcription is canceled or fails during audio submission or finalization and another request follows
+- **THEN** the canceled result is not returned and the subsequent request starts with a reset session and its own silent tail
+
+### Requirement: Language selection can choose a compatible recognizer
+
+Settings and tray SHALL expose the chosen language independently of decoding. Nemotron uses English only. GigaAM auto-detects supported languages including Russian and English. For every language, prefer the last compatible model used, then the current compatible model, installed recommendation, first compatible installation, compatible recommendation or first compatible option. Never auto-download or change other decoding preferences.
+
+#### Scenario: Return to Russian from Nemotron
+
+- **WHEN** the user previously selected an installed model for Russian, selects Nemotron, then chooses Russian from either shared language control
+- **THEN** VoicePen restores the remembered Russian model and persists Russian as the selected language
+
+#### Scenario: Restore English even when the Russian model supports English
+
+- **WHEN** English was last used with Nemotron and Russian was last used with GigaAM, and the user switches from Russian to English and back
+- **THEN** VoicePen restores Nemotron for English and GigaAM for Russian instead of retaining a multilingual model for both
+
+#### Scenario: No model remembered for the language
+
+- **WHEN** the user selects a language without a valid remembered model and the current model supports it
+- **THEN** VoicePen keeps that model, persists the language choice and retains backend-specific effective decoding behavior
+
+#### Scenario: Remembered model cannot be used
+
+- **WHEN** the remembered model is absent from the model catalog or no longer supports the selected language
+- **THEN** VoicePen follows the compatible fallback order without starting a download, and reports missing-model readiness if no compatible model is installed
+
+#### Scenario: Last-used model files are missing
+
+- **WHEN** the remembered compatible model is still available in the catalog but its files are not installed
+- **THEN** VoicePen restores that model and shows missing-model readiness without downloading it or substituting another installed model
+
+#### Scenario: System language or auto is selected
+
+- **WHEN** System language or Auto-detect is selected with an incompatible model active
+- **THEN** VoicePen selects a model supporting the resolved locale language or multilingual recognition respectively while retaining the chosen language option
+
+#### Scenario: Selection changes during dictation
+
+- **WHEN** a language or model change is requested during active dictation
+- **THEN** the selection remains unchanged and the active request keeps its captured model and language
+
+#### Scenario: Incompatible model is chosen explicitly
+
+- **WHEN** the user selects an English-only model while Russian or Auto-detect is selected
+- **THEN** VoicePen selects English, retains the outgoing Russian or Auto-detect model preference and leaves decoding profile preferences intact
+
+### Requirement: Compatible Nemotron runtime upgrades preserve installed models
+
+VoicePen SHALL retain the installed status of verified Nemotron English model assets across a compatible bundled runtime upgrade. Compatibility SHALL require the same model identity, revision and complete artifact list. An unrelated runtime identity or changed model assets SHALL remain incompatible.
+
+#### Scenario: Previously installed compatible English model
+
+- **WHEN** VoicePen upgrades its bundled Nemotron runtime and finds a completion marker from the explicitly compatible previous runtime with the same model revision and artifact list
+- **THEN** the complete local installation remains available without another download and recognition uses the current bundled runtime
+
+#### Scenario: Incompatible model or runtime identity
+
+- **WHEN** an installation marker identifies an unrelated runtime, different model revision, changed artifact list or incomplete files
+- **THEN** VoicePen reports the model as not installed and retains the existing confirmed installation workflow

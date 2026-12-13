@@ -33,9 +33,14 @@ DIGESTS = {
 def parse_log(text, count):
     records = [json.loads(line) for line in text.splitlines()
                if line.startswith(('{"actual_backend"', '{"repeat"'))]
-    if not records or not re.fullmatch(r'MTL[0-9]+', records[0].get('actual_backend', '')):
+    if not records:
+        raise ValueError('Missing backend')
+    return validate_calls(records[0].get('actual_backend', ''), records[1:], count)
+
+
+def validate_calls(backend, calls, count):
+    if not re.fullmatch(r'MTL[0-9]+', backend):
         raise ValueError('Missing Metal backend')
-    calls = records[1:]
     if [r['repeat'] for r in calls] != [0, 1, 2]:
         raise ValueError('Incomplete repeats')
     for row in calls:
@@ -46,7 +51,7 @@ def parse_log(text, count):
                 raise ValueError('Invalid timing or memory')
     if len({r['text'] for r in calls}) != 1 or not calls[0]['text'].strip():
         raise ValueError('Unstable or empty speech transcript')
-    return records[0]['actual_backend'], calls
+    return backend, calls
 
 
 def metrics(rows, norms):
@@ -64,11 +69,27 @@ def frozen_norms(pins):
     return evaluate.normalizers()
 
 
+def verified_entries(path, digest, count):
+    entries = evaluate.verify_dataset(path, digest)
+    if len(entries) != count or len({e['sha256'] for e in entries}) != count:
+        raise ValueError('Incomplete or duplicate corpus')
+    if any(not e['reference'].strip() for e in entries):
+        raise ValueError('Missing reference')
+    return entries
+
+
+def verify_model(name, model):
+    if sha256(model) != DIGESTS[name]:
+        raise ValueError(f'Unexpected model digest for {name}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--public', action='store_true')
     source.add_argument('--dataset', type=Path)
+    source.add_argument('--archive', type=Path, help='Diagnostic only, independent machine transcripts')
+    parser.add_argument('--archive-sha256')
     parser.add_argument('--baseline', type=Path, default=Path.home() / 'Library/Application Support/VoicePen/Models' / LEGACY)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
@@ -77,23 +98,27 @@ def main():
         parser.error('Output must be private under .local/asr-quality')
     pins = json.loads((ROOT / 'Vendor/transcribe-native/pins.json').read_text())
     norms = {}
-    if args.dataset:
-        entries = evaluate.verify_dataset(args.dataset, pins['evaluation_inputs']['dataset_sha256'])
+    dataset = args.dataset or args.archive
+    if bool(args.archive) != bool(args.archive_sha256):
+        parser.error('Archive diagnostics require --archive and --archive-sha256 together')
+    if dataset:
+        inputs = pins['evaluation_inputs']
+        digest = args.archive_sha256 if args.archive else inputs['dataset_sha256']
+        entries = verified_entries(dataset, digest, inputs['corpus_recordings'])
         norms = frozen_norms(pins)
-        folder = args.dataset.parent
+        folder = dataset.parent
     else:
         folder = SOURCE / 'samples'
         entries = [{'id': name, 'audio': name + '.wav'} for name in SAMPLES]
 
     out.mkdir(parents=True, mode=0o700, exist_ok=False)
-    report = dict(scope='public' if args.public else 'frozen', platform=platform.platform(),
-                  revision=REVISION, dataset_sha256=sha256(args.dataset) if args.dataset else None,
+    report = dict(scope='public' if args.public else 'archive-diagnostic' if args.archive else 'frozen', platform=platform.platform(),
+                  revision=REVISION, dataset_sha256=digest if dataset else None,
                   threads=4, warmup=1, repeats=3, models={}, samples=[])
     for name, digest in DIGESTS.items():
         client = WORK / ('old-client' if name == '600M' else 'v4-client')
         model = args.baseline if name == '600M' else WORK / f'v4-{name}.gguf'
-        if sha256(model) != digest:
-            raise ValueError(f'Unexpected model digest for {name}')
+        verify_model(name, model)
         report['models'][name] = dict(sha256=digest, bytes=model.stat().st_size, client_sha256=sha256(client))
 
     with (out / 'runs.jsonl').open('x') as runs:

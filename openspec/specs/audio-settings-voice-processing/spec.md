@@ -69,7 +69,7 @@ VoicePen SHALL provide audio controls for dictation boost, noise suppression, Me
 #### Scenario: Selected input device exposes multiple input channels
 
 - **WHEN** the selected input device exposes multiple input channels
-- **THEN** VoicePen shall build dictation and Meeting microphone audio from channels with actual signal instead of diluting one microphone channel across silent hardware channels.
+- **THEN** VoicePen shall use the system mono routing for dictation and Meeting microphone audio without dynamically selecting physical inputs by signal level.
 
 #### Scenario: Shall not apply microphone boost to Meeting Mode recordings
 
@@ -179,3 +179,92 @@ VoicePen MUST NOT amplify output that is already within the supported range.
 
 - **WHEN** VoicePen accepts or attenuates successful RNNoise output
 - **THEN** diagnostics identify the input peak, output peak, and whether attenuation was applied without logging audio content
+
+### Requirement: Microphone suppression precedes transcription downsampling
+
+With suppression enabled, the shared microphone source SHALL run RNNoise once at 48 kHz immediately after mono and rate adaptation, before any reduction to 16 kHz. It SHALL deliver the resulting 16 kHz mono signal to the meter and both modes, preserving timing before intentional trimming. Only originals, recovery and failure fallback may retain an unprocessed copy.
+
+#### Scenario: Dictation captures at 48 kHz
+- **WHEN** suppression is enabled and dictation receives 48 kHz microphone audio
+- **THEN** RNNoise receives the original mono bandwidth and clarity processing, silence analysis and transcription receive the processed audio at 16 kHz
+
+#### Scenario: Meeting captures at 48 kHz
+- **WHEN** a Meeting processes a 48 kHz microphone alongside system audio with suppression enabled and available
+- **THEN** only the microphone passes through RNNoise at original bandwidth and its processed 16 kHz signal retains its offset relative to system audio during mixing
+
+#### Scenario: Another device rate or partial final frame
+- **WHEN** either mode processes a different supported input rate or stops between RNNoise frame boundaries
+- **THEN** the microphone signal reaches RNNoise at 48 kHz directly from its source rate and the 16 kHz result retains the captured duration without dropped tail audio or extra padding
+
+#### Scenario: Preferred mono format is unavailable
+- **WHEN** a supported input rejects the preferred mono Float32 format
+- **THEN** VoicePen converts native PCM to one mono stream at the device rate before optional suppression and delivers 16 kHz mono in either mode
+
+#### Scenario: The next recording uses a different input format
+- **WHEN** a new recording starts with a different supported sample rate, channel layout or sample representation
+- **THEN** both microphone paths use the newly negotiated format with no samples or processing state carried over from the previous recording
+
+#### Scenario: Originals and recovery
+- **WHEN** suppression succeeds and VoicePen saves originals or retains Meeting recovery audio
+- **THEN** those 16 kHz recordings use unprocessed capture samples independently of the denoised result
+
+#### Scenario: Suppression is bypassed or fails
+- **WHEN** microphone suppression is disabled, the model is unavailable, or suppression fails during capture or finalization
+- **THEN** the affected source continues through the original 16 kHz path without mixing partial suppression results into it
+
+#### Scenario: Retry from a 16 kHz source
+- **WHEN** retry has only an existing 16 kHz recording
+- **THEN** the shared toggle controls file-based microphone suppression using that source without requiring additional capture data
+
+#### Scenario: Capture is canceled
+- **WHEN** recording is canceled with microphone processing pending
+- **THEN** VoicePen discards pending suppression output and subsequent recordings start with independent processing state
+
+### Requirement: One microphone suppression setting controls both modes
+
+VoicePen SHALL expose a single microphone noise suppression toggle for dictation and Meeting, reuse the saved dictation choice, and default to off. Each recording or retry SHALL use the value at its start for the entire attempt. The toggle SHALL never apply RNNoise to system audio or a mixed master.
+
+#### Scenario: Existing choice or fresh install
+- **WHEN** VoicePen starts with a saved true or false value or no saved choice
+- **THEN** both modes use the same saved value or off when absent, including after restart
+
+#### Scenario: User changes suppression
+- **WHEN** the user switches suppression on or off during an attempt
+- **THEN** the current attempt keeps its initial choice and the next dictation, Meeting or retry uses the updated choice independently of Meeting voice leveling
+
+### Requirement: Microphone capture readiness and recovery
+
+VoicePen SHALL confirm microphone capture only after receiving a nonempty PCM buffer from the selected input. Startup and loss of PCM SHALL have bounded waits. A valid silent buffer SHALL count as data.
+
+#### Scenario: A prepared device becomes stale
+- **WHEN** selection, device availability or format changes between attempts, or macOS wakes from sleep
+- **THEN** the next dictation or Meeting validates the current input and replaces stale capture state without substituting a different device for a missing manual selection
+
+#### Scenario: Startup fails or never delivers PCM
+- **WHEN** setup or start fails or no microphone frames arrive before the startup deadline
+- **THEN** VoicePen reports the failure, releases the failed capture and permits a fresh start without restarting the app
+- **AND** no pre-capture interval is saved as recorded audio
+
+#### Scenario: Input is silent
+- **WHEN** an active capture receives silent PCM
+- **THEN** capture remains healthy
+
+#### Scenario: Active input is lost
+- **WHEN** the device disconnects or buffers stop beyond the capture deadline
+- **THEN** VoicePen reports capture failure, stops the affected recording through the existing mode-specific failure path and prevents late callbacks from affecting the next attempt
+
+#### Scenario: Capture diagnostics
+- **WHEN** a capture attempt ends or fails
+- **THEN** diagnostics distinguish startup, first PCM arrival, frame loss where detectable, and finalization, retaining available Core Audio error codes without audio content
+
+### Requirement: Dictation duration follows recorded frames
+
+VoicePen SHALL base dictation duration and minimum-length decisions on finalized microphone frames before intentional trimming, excluding startup and shutdown waits.
+
+#### Scenario: A short recording follows slow startup
+- **WHEN** startup and finalization take longer than the captured audio
+- **THEN** the duration equals written mono frames divided by their sample rate and only that duration determines eligibility
+
+#### Scenario: Release before microphone readiness
+- **WHEN** push-to-talk is released before the first microphone buffer
+- **THEN** the pending attempt stops safely without counting startup time, retaining a recording or transcribing later buffers
