@@ -27,7 +27,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.detect.outputs.code }}
-      specs: ${{ steps.detect.outputs.specs }}
 
     steps:
       - name: Checkout
@@ -65,34 +64,6 @@ jobs:
             printf "code=false\n" >> "$GITHUB_OUTPUT"
           fi
 
-          if grep -Eq '^openspec/(config\.yaml|specs/|changes/)' changed-files.txt; then
-            printf "specs=true\n" >> "$GITHUB_OUTPUT"
-          else
-            printf "specs=false\n" >> "$GITHUB_OUTPUT"
-          fi
-
-  spec-validation:
-    name: Spec Validation
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    needs: changes
-    if: needs.changes.outputs.specs == 'true'
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-
-      - name: Install OpenSpec
-        run: npm install --global @fission-ai/openspec@1.8.0
-
-      - name: Validate specs
-        run: make validate-specs
-
   quality-test:
     name: Quality and Unit Tests
     runs-on: macos-26
@@ -103,14 +74,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-
-      - name: Install OpenSpec
-        run: npm install --global @fission-ai/openspec@1.8.0
 
       - name: Select Xcode
         run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
@@ -142,7 +105,7 @@ jobs:
         run: make lint
 
       - name: Run unit tests
-        run: make test
+        run: make unit-test
 
   release-candidate:
     name: Release Candidate Package

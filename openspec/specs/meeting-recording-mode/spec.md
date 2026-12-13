@@ -8,11 +8,7 @@ stay distinct from push-to-talk dictation because meeting output is sensitive,
 should not auto-paste into the active app, and must not flow through hosted LLM
 providers.
 
-## Requirements
-
-### Requirement: Meeting Recording Mode
-
-VoicePen SHALL preserve the behavior contract for this capability.
+## Scope
 
 VoicePen provides Meeting Mode as an explicit menu and in-app action. Before the
 first meeting recording, VoicePen shows a consent reminder. Recording starts
@@ -73,6 +69,12 @@ v1 does not provide summaries,
 action items, ticket drafts, engineering notes, pause, resume, playback,
 waveforms, an audio player, export, speaker profiles, voice-profile linking or
 creation, or transcript editing.
+
+## Requirements
+
+### Requirement: Meeting Recording Mode
+
+VoicePen SHALL record microphone and system audio on an explicit Meeting action, process the recording locally and manage separate Meeting history, recovery and retry without automatic insertion.
 
 #### Scenario: Meeting Mode starts before consent acknowledgment
 
@@ -942,9 +944,7 @@ VoicePen SHALL use Nemotron-3 offline through a pinned native Core ML runtime as
 
 ### Requirement: Meetings use the selected recognizer with supported features
 
-Meeting processing and retry SHALL capture the current model and effective options once and submit the complete mastered recording through the shared application recognizer routing service. The existing Whisper-specific shared-client contract SHALL apply to Whisper requests; GigaAM SHALL share its own serialized backend service with dictation. GigaAM internal windows SHALL remain runtime-owned, without application text-chunk merging or silent duration truncation.
-
-Meeting timing and diarization SHALL apply when the selected model provides the required effective timing capability. For GigaAM, VoicePen SHALL derive timing from valid aligned token positions, suppress unsupported native timestamp and VAD options, and preserve recognized text when alignment is unavailable. It SHALL preserve model/app metadata, recovery and retry behavior, never auto-paste Meeting output, and never invent timing from runtime window boundaries.
+Meeting processing and retry SHALL snapshot model and effective options once and route the entire master through shared recognition. Whisper keeps its shared client. GigaAM shares serialized inference with dictation and owns windowing without app text merging or truncation. Timing and diarization require effective timing support. Preserve model/app metadata, recovery and retry. Never auto-paste or infer timing from window boundaries.
 
 #### Scenario: Process a complete Meeting with GigaAM
 

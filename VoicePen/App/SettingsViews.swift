@@ -412,9 +412,9 @@ struct ConfigSettingsView: View {
                 Toggle("Boost microphone level during dictation", isOn: boostDictationInputGain)
                 Toggle(isOn: dictationDenoisingEnabled) {
                     configSettingLabel(
-                        "Dictation noise cancelling",
+                        "Microphone noise suppression",
                         help:
-                            "Runs real-time RNNoise neural network filtering to eliminate background chatter and mechanical keyboard noise. Recommended in open spaces to prevent Whisper hallucinations; disable in quiet environments for cleaner, artifact-free voice acoustics."
+                            "Reduce microphone noise during dictation and meetings with RNNoise. System audio and saved originals stay unchanged. Changes apply to the next recording or meeting retry."
                     )
                 }
                 Toggle("Meeting voice leveling", isOn: meetingVoiceLevelingEnabled)

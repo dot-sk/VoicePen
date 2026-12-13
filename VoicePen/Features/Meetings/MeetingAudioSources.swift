@@ -7,9 +7,16 @@ protocol MeetingAudioSourceClient: AnyObject {
     var status: MeetingSourceHealth { get }
     var level: Double? { get }
 
+    var transcriptionChunks: [MeetingAudioChunk] { get }
+    func waitUntilReady() async throws
     func start(at offset: TimeInterval) async throws
     func stop(at offset: TimeInterval) async throws -> [MeetingAudioChunk]
     func cancel() async throws
+}
+
+extension MeetingAudioSourceClient {
+    var transcriptionChunks: [MeetingAudioChunk] { [] }
+    func waitUntilReady() async throws {}
 }
 
 final class CompositeMeetingRecordingClient: MeetingRecordingClient {
@@ -40,22 +47,30 @@ final class CompositeMeetingRecordingClient: MeetingRecordingClient {
     func start() async throws {
         guard startedAt == nil else { throw MeetingRecordingError.alreadyRecording }
 
-        startedAt = Date()
+        let origin = Date()
+        startedAt = origin
         partial = false
         errorMessages = []
 
+        let microphoneStart = Task {
+            try await microphoneSource.start(at: max(0, Date().timeIntervalSince(origin)))
+        }
         do {
             try await withTaskCancellationHandler {
-                try await microphoneSource.start(at: 0)
+                try await systemAudioSource.start(at: max(0, Date().timeIntervalSince(origin)))
+                try await microphoneStart.value
                 try Task.checkCancellation()
-                try await systemAudioSource.start(at: 0)
+                try await microphoneSource.waitUntilReady()
                 try Task.checkCancellation()
             } onCancel: {
+                microphoneStart.cancel()
                 Task { @MainActor [weak self] in
                     await self?.cancelSourcesAfterStartFailure()
                 }
             }
         } catch {
+            microphoneStart.cancel()
+            _ = await microphoneStart.result
             await cancelSourcesAfterStartFailure()
             throw error
         }
@@ -87,7 +102,8 @@ final class CompositeMeetingRecordingClient: MeetingRecordingClient {
             chunks: chunks,
             sourceFlags: sourceFlags,
             errorMessage: errorMessage,
-            duration: duration
+            duration: duration,
+            transcriptionChunks: (microphoneSource.transcriptionChunks.isEmpty ? microphoneChunks : microphoneSource.transcriptionChunks) + systemAudioChunks
         )
     }
 
@@ -132,31 +148,37 @@ final class CompositeMeetingRecordingClient: MeetingRecordingClient {
 
 nonisolated final class CoreAudioMicrophoneMeetingAudioSource: MeetingAudioSourceClient, @unchecked Sendable {
     let source = MeetingSourceKind.microphone
-
     private let tempDirectory: URL
     private let fileManager: FileManager
     private let audioFileIO: MeetingAudioFileIO
     private let microphoneCapture: CoreAudioMicrophoneCapturing
+    private let now: @Sendable () -> TimeInterval
+    private let denoiserProvider: @MainActor () -> (any MicrophoneDenoising)?
     private let lock = NSLock()
-    private var converter: PCMStreamConverter?
-    private var outputFormat: AVAudioFormat?
-    private var currentSink: MeetingAudioBufferFileSink?
-    private var currentSegmentStartOffset: TimeInterval = 0
-    private var chunks: [MeetingAudioChunk] = []
-    private var recordingError: Error?
+    private let worker = DispatchQueue(label: "voicepen.meeting-microphone", qos: .userInitiated)
+    private let meter = LiveRecordingMeter()
+    private var session: MicrophoneSourceSession?
+    private var rawSink: MeetingAudioBufferFileSink?
+    private var processedSink: MeetingAudioBufferFileSink?
     private var sourceStatus = MeetingSourceHealth.unavailable
-    private var isRecording = false
+    private var captureOrigin: TimeInterval = 0
+    private var segmentOffset: TimeInterval = 0
+    private var finalizedTranscriptionChunks: [MeetingAudioChunk] = []
 
     init(
         tempDirectory: URL,
         fileManager: FileManager = .default,
         audioFileIO: MeetingAudioFileIO = AVFoundationMeetingAudioFileIO(),
-        microphoneCapture: CoreAudioMicrophoneCapturing = CoreAudioMicrophoneCapture()
+        microphoneCapture: CoreAudioMicrophoneCapturing = CoreAudioMicrophoneCapture(),
+        now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        denoiserProvider: @escaping @MainActor () -> (any MicrophoneDenoising)? = { nil }
     ) {
         self.tempDirectory = tempDirectory
         self.fileManager = fileManager
         self.audioFileIO = audioFileIO
         self.microphoneCapture = microphoneCapture
+        self.now = now
+        self.denoiserProvider = denoiserProvider
     }
 
     var status: MeetingSourceHealth {
@@ -165,203 +187,197 @@ nonisolated final class CoreAudioMicrophoneMeetingAudioSource: MeetingAudioSourc
         return sourceStatus
     }
 
-    var level: Double? {
+    var level: Double? { meter.currentLevel() }
+
+    var transcriptionChunks: [MeetingAudioChunk] {
         lock.lock()
-        let sink = currentSink
-        lock.unlock()
-        return sink?.level
+        defer { lock.unlock() }
+        return finalizedTranscriptionChunks
     }
 
     func start(at offset: TimeInterval) async throws {
-        try prepareStartState()
-        try startSegment(at: offset)
-    }
-
-    func stop(at offset: TimeInterval) async throws -> [MeetingAudioChunk] {
-        if hasCurrentSink() {
-            try finishSegment(at: offset, healthAfterStop: .unavailable)
+        let denoiser = denoiserProvider()
+        try Task.checkCancellation()
+        try await performOnWorker { try self.startCapture(at: offset, denoiser: denoiser) }
+        if Task.isCancelled {
+            try? await cancel()
+            throw CancellationError()
         }
-        return takeFinishedChunks()
     }
 
-    func cancel() async throws {
-        microphoneCapture.teardown()
-        cancelState()?.cancel()
-    }
-
-    private func prepareStartState() throws {
+    private func startCapture(at offset: TimeInterval, denoiser: (any MicrophoneDenoising)?) throws {
         lock.lock()
-        defer { lock.unlock() }
-        guard currentSink == nil else { throw MeetingRecordingError.alreadyRecording }
-        chunks = []
-        recordingError = nil
-    }
-
-    private func hasCurrentSink() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return currentSink != nil
-    }
-
-    private func takeFinishedChunks() -> [MeetingAudioChunk] {
-        lock.lock()
-        defer { lock.unlock() }
-        let finishedChunks = chunks
-        chunks = []
-        return finishedChunks
-    }
-
-    private func cancelState() -> MeetingAudioBufferFileSink? {
-        lock.lock()
-        defer { lock.unlock() }
-        isRecording = false
-        converter = nil
-        outputFormat = nil
-        let sink = currentSink
-        currentSink = nil
-        chunks = []
-        sourceStatus = .unavailable
-        return sink
-    }
-
-    private func startSegment(at offset: TimeInterval) throws {
-        try fileManager.createDirectory(at: tempDirectory, withIntermediateDirectories: true)
-        try microphoneCapture.prepare()
-        let inputFormat = microphoneCapture.inputFormat
-        let outputFormat = try audioFileIO.processingFormat()
-        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0,
-            let captureFormat = ActiveChannelMonoMixer.makeFloatFormat(
-                sampleRate: audioFileIO.sampleRate,
-                channelCount: inputFormat.channelCount
-            )
-        else {
-            throw MeetingRecordingError.captureFailed("Microphone input format is unavailable.")
-        }
-        let converter: PCMStreamConverter
-        do {
-            converter = try PCMStreamConverter(inputFormat: inputFormat, outputFormat: captureFormat)
-        } catch {
-            throw MeetingRecordingError.captureFailed("Microphone audio converter is unavailable.")
-        }
-
-        let outputURL = tempDirectory.appendingPathComponent("voicepen-meeting-mic-\(UUID().uuidString).wav")
-        let sink = try MeetingAudioBufferFileSink(
-            source: source,
-            outputURL: outputURL,
-            format: outputFormat,
-            audioFileIO: audioFileIO
-        )
-
-        lock.lock()
-        self.converter = converter
-        self.outputFormat = outputFormat
-        currentSink = sink
-        currentSegmentStartOffset = offset
-        recordingError = nil
-        isRecording = true
+        let alreadyRecording = session != nil
         lock.unlock()
-
+        guard !alreadyRecording else { throw MeetingRecordingError.alreadyRecording }
+        meter.reset()
+        let origin = now()
+        try fileManager.createDirectory(at: tempDirectory, withIntermediateDirectories: true)
         do {
-            try microphoneCapture.start(onBuffer: { [weak self] buffer in
-                self?.processInputBuffer(buffer)
-            })
+            try microphoneCapture.prepare()
+            let format = try audioFileIO.processingFormat()
+            let raw = try MeetingAudioBufferFileSink(
+                source: source,
+                outputURL: tempDirectory.appendingPathComponent("voicepen-meeting-mic-\(UUID().uuidString).wav"),
+                format: format, audioFileIO: audioFileIO, meterEnabled: false)
+            let processed = denoiser == nil ? nil : try? makeProcessedSink(format: format)
             lock.lock()
-            sourceStatus = .capturing
+            rawSink = raw
+            processedSink = processed
             lock.unlock()
+            let newSession = try MicrophoneSourceSession(
+                inputFormat: microphoneCapture.inputFormat,
+                denoiser: processed == nil ? nil : denoiser,
+                meter: meter,
+                onProcessed: processed.map { sink in { @Sendable buffer in try sink.append(buffer) } },
+                onRaw: { buffer in try raw.append(buffer) },
+                onFailure: { [weak self] in self?.markFailed() }, now: now
+            )
+            lock.lock()
+            session = newSession
+            captureOrigin = origin
+            segmentOffset = offset
+            finalizedTranscriptionChunks = []
+            sourceStatus = .unavailable
+            lock.unlock()
+            try microphoneCapture.start(onBuffer: { buffer in newSession.append(buffer) })
         } catch {
-            let error = MeetingRecordingError.captureFailed("Microphone capture could not be started.")
-            lock.lock()
-            recordingError = error
-            sourceStatus = .failed
-            lock.unlock()
-            cleanupRecordingFailure()
+            microphoneCapture.teardown()
+            cancelSession()
+            markFailed()
             throw error
         }
     }
 
-    private func finishSegment(at offset: TimeInterval, healthAfterStop: MeetingSourceHealth) throws {
-        microphoneCapture.stop()
-        lock.lock()
-        guard let currentSink else {
-            lock.unlock()
-            return
+    private func makeProcessedSink(format: AVAudioFormat) throws -> MeetingAudioBufferFileSink {
+        let outputURL = tempDirectory.appendingPathComponent("voicepen-meeting-processed-mic-\(UUID().uuidString).wav")
+        do {
+            let writer = try ExtendedAudioFileWriter(
+                outputURL: outputURL, clientFormat: format,
+                fileFormat: audioFileIO.storageFormat(), writeMode: .synchronous)
+            return MeetingAudioBufferFileSink(
+                source: source, outputURL: outputURL, format: format,
+                audioFileIO: audioFileIO, writer: writer, meterEnabled: false)
+        } catch {
+            try? fileManager.removeItem(at: outputURL)
+            throw error
         }
-        isRecording = false
-        converter = nil
-        outputFormat = nil
-        let recordingError = recordingError
-        let currentSegmentStartOffset = currentSegmentStartOffset
-        self.currentSink = nil
+    }
+
+    func waitUntilReady() async throws {
+        let active = currentSession()
+        guard let active else { throw MeetingRecordingError.noCapturedAudio }
+        do {
+            try await active.waitUntilReady()
+            confirmReady(active)
+        } catch {
+            try? await cancel()
+            markFailed()
+            throw error
+        }
+    }
+
+    func stop(at offset: TimeInterval) async throws -> [MeetingAudioChunk] {
+        try await performOnWorker {
+            self.microphoneCapture.stop()
+            return try self.finishCapture(at: offset)
+        }
+    }
+
+    private func finishCapture(at endOffset: TimeInterval) throws -> [MeetingAudioChunk] {
+        defer { meter.reset() }
+        lock.lock()
+        let active = session
+        let raw = rawSink
+        let processed = processedSink
+        let origin = captureOrigin
+        let offset = segmentOffset
+        let failed = sourceStatus == .failed
+        session = nil
+        rawSink = nil
+        processedSink = nil
         lock.unlock()
-
-        if let recordingError {
+        guard let active, let raw else { return [] }
+        do {
+            let suppressed = try active.finish()
+            let start = offset + max(0, (active.firstSampleTime ?? origin) - origin)
+            let end = max(start, endOffset)
+            guard let rawChunk = try raw.finish(startOffset: start, endOffset: end) else {
+                processed?.cancel()
+                return []
+            }
+            var finalChunk = rawChunk
+            if suppressed != nil, let processed {
+                do {
+                    if let chunk = try processed.finish(startOffset: start, endOffset: end) { finalChunk = chunk }
+                } catch {
+                    processed.cancel()
+                    AppLogger.info("Meeting microphone processed audio unavailable: \(error.localizedDescription)")
+                }
+            } else {
+                processed?.cancel()
+            }
             lock.lock()
-            sourceStatus = .failed
+            finalizedTranscriptionChunks = [finalChunk]
+            sourceStatus = failed ? .failed : .unavailable
             lock.unlock()
-            currentSink.cancel()
-            throw recordingError
+            return [rawChunk]
+        } catch {
+            raw.cancel()
+            processed?.cancel()
+            markFailed()
+            throw error
         }
+    }
 
-        if let chunk = try currentSink.finish(startOffset: currentSegmentStartOffset, endOffset: offset) {
-            lock.lock()
-            chunks.append(chunk)
-            lock.unlock()
+    func cancel() async throws {
+        try await performOnWorker {
+            self.microphoneCapture.teardown()
+            self.cancelSession()
         }
+    }
+
+    private func performOnWorker<T: Sendable>(_ operation: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            worker.async {
+                do { continuation.resume(returning: try operation()) } catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
+    private func confirmReady(_ active: MicrophoneSourceSession) {
         lock.lock()
-        sourceStatus = healthAfterStop
+        if session === active, sourceStatus != .failed { sourceStatus = .capturing }
         lock.unlock()
     }
 
-    nonisolated private func processInputBuffer(_ buffer: AVAudioPCMBuffer) {
+    private func currentSession() -> MicrophoneSourceSession? {
         lock.lock()
         defer { lock.unlock() }
-        guard isRecording else { return }
-        guard let converter,
-            let outputFormat,
-            let currentSink
-        else {
-            recordingError = MeetingRecordingError.captureFailed("Microphone audio could not be converted.")
-            sourceStatus = .failed
-            return
-        }
-
-        let captureBuffer: AVAudioPCMBuffer
-        do {
-            captureBuffer = try converter.convert(buffer)
-        } catch {
-            recordingError = MeetingRecordingError.captureFailed("Microphone audio conversion failed.")
-            sourceStatus = .failed
-            return
-        }
-
-        guard captureBuffer.frameLength > 0,
-            let outputBuffer = ActiveChannelMonoMixer.makeMonoBuffer(
-                from: captureBuffer,
-                outputFormat: outputFormat
-            ),
-            outputBuffer.frameLength > 0
-        else {
-            return
-        }
-        do {
-            try currentSink.append(outputBuffer)
-        } catch {
-            recordingError = error
-            sourceStatus = .failed
-        }
+        return session
     }
 
-    private func cleanupRecordingFailure() {
-        microphoneCapture.stop()
+    private func markFailed() {
         lock.lock()
-        isRecording = false
-        converter = nil
-        outputFormat = nil
-        let sink = currentSink
-        currentSink = nil
-        chunks = []
+        sourceStatus = .failed
         lock.unlock()
-        sink?.cancel()
+    }
+
+    private func cancelSession() {
+        lock.lock()
+        let active = session
+        let raw = rawSink
+        let processed = processedSink
+        session = nil
+        rawSink = nil
+        processedSink = nil
+        finalizedTranscriptionChunks = []
+        sourceStatus = .unavailable
+        lock.unlock()
+        active?.cancel()
+        raw?.cancel()
+        processed?.cancel()
+        meter.reset()
     }
 }
 
