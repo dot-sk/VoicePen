@@ -1,11 +1,11 @@
 # VoicePen diarization runtime
 
-This package wraps FluidAudio 0.17.7, Apache-2.0:
-https://github.com/FluidInference/FluidAudio/tree/v0.17.7
+This package wraps FluidAudio 0.18.7, Apache-2.0:
+https://github.com/FluidInference/FluidAudio/tree/v0.18.7
 
-The dependency has `traits: []`. VoicePen does not link the optional Rust
-NemoTextProcessing engine. FluidAudio's other native helpers and resources remain
-upstream; this is a small adapter, not an extracted fork.
+The dependency enables only the `Diarizer` trait. ASR remains available while TTS
+and the optional Rust NemoTextProcessing engine stay disabled. FluidAudio's native
+helpers remain upstream in the dependency.
 
 `NemotronOfflineContext` only loads local Core ML files. VoicePen owns verified
 proxy-aware downloads, readiness and deletion. The app cache releases this context
@@ -48,6 +48,10 @@ not a measurement of per-operation placement.
 The 2240 ms tier comes from `FluidInference/nemotron-speech-streaming-en-0.6b-coreml`
 revision `e673531caa6d25ab7baf5a8c14c9b99ba1551838`. Its immutable file URLs,
 sizes and SHA-256 digests are recorded in the bundled model manifest. The
+compatible 0.17.7 installation marker remains valid for the identical revision
+and artifact list, preserving installed weights across the runtime update.
+The adapter loads the existing encoder locally. It does not download the newer
+encoder-v2 or claim the performance gains associated with those new weights. The
 conversion identifies NVIDIA's `nemotron-speech-streaming-en-0.6b` as its base
 model and uses the NVIDIA Open Model License:
 

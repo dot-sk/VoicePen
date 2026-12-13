@@ -19,7 +19,7 @@ nonisolated enum NemotronRecognitionError: LocalizedError {
 }
 
 actor NemotronTranscriptionClient: WhisperCppTranscribing {
-    nonisolated static let runtimePackageID = "fluidaudio-0.17.7-nemotron-english-2240ms"
+    nonisolated static let runtimePackageID = "fluidaudio-0.18.7-nemotron-english-2240ms"
     enum LoadEvent: Sendable { case joined }
     typealias ContextLoader = @Sendable (URL) async throws -> NemotronLoadedContext
     private struct Load {
