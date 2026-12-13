@@ -22,7 +22,7 @@ Offline conversion SHALL preserve the pinned checkpoint's complete tensor set, t
 
 ### Requirement: Native inference preserves floating reference behavior
 
-The native profile SHALL preserve the floating reference's audio preprocessing, sequence lengths, model computation, and CTC decoding under an explicitly matched context policy. Parity comparisons SHALL use identical logical weight values and matching documented activation arithmetic, and SHALL distinguish weight-storage precision from compute precision. Floating numerical parity SHALL pass declared per-stage tolerances and decoded-output checks before quantized artifacts are eligible for acceptance. Whole-input diagnostics SHALL remain separate from acceptance of the supported windowed path.
+Native inference SHALL match floating-reference preprocessing, sequence lengths, computation and CTC decoding under the same explicit context policy. Parity requires identical logical weights, matching documented activation arithmetic, separate storage and compute precision reporting, stage tolerances and decoded-output checks before quantization acceptance. Whole-input diagnostics remain separate from windowed acceptance.
 
 #### Scenario: Compare short speech with the floating reference
 
@@ -36,7 +36,7 @@ The native profile SHALL preserve the floating reference's audio preprocessing, 
 
 ### Requirement: The primary profile preserves the measured windowed behavior
 
-The supported primary profile SHALL use F16 weight storage, the Metal encoder, host CTC projection/search, and the measured policy of encoder windows no longer than 25 seconds with up to 2 seconds of context on either side. Context-only encoder frames SHALL be discarded, retained spans SHALL cover the full input exactly once, and CTC collapse SHALL operate on the stitched retained sequence. The runtime SHALL preserve real lexical repetitions and SHALL NOT merge separately decoded window texts. The selected context policy SHALL be versioned and reported, without requiring research environment flags.
+The primary profile SHALL use F16 storage, Metal encoding and host CTC projection/search. Encoder windows span at most 25 seconds with up to 2 seconds of context per side. Discard context-only frames, cover every input span once and collapse CTC on stitched frames, preserving real repetitions without merging decoded texts. Version and report this policy without requiring research flags.
 
 #### Scenario: Run the primary profile without research overrides
 
@@ -50,21 +50,23 @@ The supported primary profile SHALL use F16 weight storage, the Metal encoder, h
 
 ### Requirement: Precision variants pass independent corpus acceptance
 
-F16-storage and native Q8 candidates SHALL each pass the frozen full-corpus protocol against the same accepted references before being labeled accepted. F16-storage inference SHALL preserve floating-reference transcripts with the same weight values, matching activation arithmetic, and the same window policy. It SHALL also preserve the frozen research F16-window baseline's base-normalized outputs and aggregate quality under every declared scoring protocol. A reference using different activation arithmetic or context policy SHALL remain a separate comparator, not a substitute parity oracle. Optional Q8 SHALL produce no regression in normalized word or character edit counts for any corpus recording relative to accepted F16, and SHALL produce no regression in aggregate WER or CER under the base and declared diagnostic protocols. Failure of optional Q8 SHALL NOT block availability of independently accepted F16. Research measurements SHALL remain reusable evidence but SHALL NOT alone establish acceptance of a different fork build or package.
+F16-storage and native Q8 builds SHALL independently pass the frozen full corpus against the same accepted references. Research evidence alone cannot qualify a different build or package. F16 SHALL reproduce floating transcripts with identical weights, activation arithmetic and window policy, plus frozen F16-window base-normalized outputs and aggregate quality under all declared scoring protocols. Other arithmetic or context policies are separate comparators.
 
 #### Scenario: Evaluate a native precision candidate
 
 - **WHEN** the full-corpus evaluation runs for an F16 or Q8 candidate
 - **THEN** the report includes every recording exactly once, output alignments, variant-specific acceptance checks, model and runtime pins, protocol identity, timing, and memory evidence
+- **AND** optional Q8 must match or improve accepted F16 normalized word and character edit counts on every recording and aggregate WER and CER under the base and declared diagnostic protocols
 
 #### Scenario: A precision candidate fails acceptance
 
 - **WHEN** a candidate misses parity, quality, completeness, or provenance checks
 - **THEN** it remains unaccepted and the report identifies the failing recordings and checks without replacing the accepted baseline
+- **AND** a failed Q8 candidate leaves independently accepted F16 available
 
 ### Requirement: Metal requests have explicit execution results
 
-The native runtime SHALL execute the encoder graph through Metal when the caller requires Metal. It SHALL report the requested and actual encoder backend, actual frontend and CTC projection/search placement, and relevant runtime/model identities. Unavailable Metal, missing resources, or unsupported encoder operations SHALL fail explicitly rather than silently executing the encoder on CPU. Supported CTC projection placement SHALL be selected from parity-verified alternatives using the recorded performance experiment. Diagnostics SHALL distinguish stage placement and timings and SHALL NOT claim full GPU inference while any model computation remains on the host.
+Required Metal SHALL run the encoder on Metal or fail explicitly if unavailable, missing resources or unsupported. Report requested and actual encoder backend, frontend and CTC placement, stage timings and runtime/model identities. Select CTC projection placement from parity-verified options using the recorded performance experiment. Diagnostics SHALL never claim full GPU inference with host computation.
 
 #### Scenario: Required Metal is available
 
@@ -111,7 +113,7 @@ The native interface SHALL handle valid silence without invented speech and reje
 
 ### Requirement: Native artifacts are reproducible and Swift callable
 
-The dependency package SHALL contain a versioned native library, the existing C interface and import metadata usable by Swift, required Metal resources, checksums, and dependency/model license provenance. A clean supported Apple Silicon macOS environment SHALL build and run a Swift client without Python or MLX inference dependencies or development-checkout resource paths. Rebuilding pinned inputs SHALL reproduce model-content digests and the documented native artifact contents, with any toolchain-generated binary variation recorded.
+The package SHALL include a versioned native library, existing C interface, Swift import metadata, Metal resources, checksums and dependency/model license provenance. A clean supported Apple Silicon Mac SHALL build and run a Swift client without Python, MLX inference dependencies or development checkout paths. Pinned rebuilds SHALL reproduce model digests and documented package contents and record toolchain binary variation.
 
 #### Scenario: Build and consume a clean package
 

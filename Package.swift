@@ -14,12 +14,12 @@ let package = Package(
         .package(path: "Vendor/whisper.spm"),
         .package(path: "Vendor/transcribe.spm"),
         .package(path: "Vendor/rnnoise.spm"),
-        .package(url: "https://github.com/sindresorhus/KeyboardShortcuts", from: "2.2.0"),
-        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.9.1"),
+        .package(url: "https://github.com/sindresorhus/KeyboardShortcuts", from: "3.1.0"),
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.1"),
         .package(url: "https://github.com/LebJe/TOMLKit.git", from: "0.6.0"),
         .package(url: "https://github.com/stencilproject/Stencil.git", from: "0.15.1"),
         .package(path: "Vendor/diarization.spm"),
-        .package(url: "https://github.com/krzyzanowskim/STTextView", from: "2.2.0")
+        .package(url: "https://github.com/krzyzanowskim/STTextView", from: "2.4.1")
     ],
     targets: [
         .target(

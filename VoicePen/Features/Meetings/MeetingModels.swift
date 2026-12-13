@@ -300,6 +300,7 @@ nonisolated struct MeetingRecordingResult: Equatable, Sendable {
     var duration: TimeInterval
     var sourceFlags: MeetingSourceFlags
     var errorMessage: String?
+    var transcriptionChunks: [MeetingAudioChunk]?
 
     init(
         startedAt: Date,
@@ -307,18 +308,20 @@ nonisolated struct MeetingRecordingResult: Equatable, Sendable {
         chunks: [MeetingAudioChunk],
         sourceFlags: MeetingSourceFlags,
         errorMessage: String?,
-        duration: TimeInterval? = nil
+        duration: TimeInterval? = nil,
+        transcriptionChunks: [MeetingAudioChunk]? = nil
     ) {
         self.startedAt = startedAt
         self.endedAt = endedAt
         self.chunks = chunks
+        self.transcriptionChunks = transcriptionChunks
         self.duration = max(0, duration ?? endedAt.timeIntervalSince(startedAt))
         self.sourceFlags = sourceFlags
         self.errorMessage = errorMessage
     }
 
     var temporaryAudioURLs: [URL] {
-        Array(Set(chunks.map(\.url))).sorted { $0.path < $1.path }
+        Array(Set((chunks + (transcriptionChunks ?? [])).map(\.url))).sorted { $0.path < $1.path }
     }
 }
 

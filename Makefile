@@ -33,7 +33,7 @@ INTEGRATION_TEST_ACTION ?= test
 INTEGRATION_TEST_RUN ?=
 UV_PYTHON := uv --native-tls run --no-project --python 3.13
 
-.PHONY: help build package appcast prepare-release publish-release generate-app-icon format format-check lint lint-fix swiftlint swiftlint-fix dead-code install-hooks check test integration-test validate-specs run clean-derived resolve-packages asr-dataset asr-review asr-export test-asr-quality
+.PHONY: help build package appcast prepare-release publish-release generate-app-icon format format-check lint lint-fix swiftlint swiftlint-fix dead-code install-hooks check test unit-test integration-test validate-specs run clean-derived resolve-packages asr-dataset asr-review asr-export test-asr-quality
 
 help:
 	@printf "VoicePen commands:\n"
@@ -51,6 +51,7 @@ help:
 	@printf "  make install-hooks    Install Lefthook Git hooks\n"
 	@printf "  make check            Run lint and unit tests\n"
 	@printf "  make test             Validate specs and run non-hosted unit tests\n"
+	@printf "  make unit-test        Run non-hosted unit tests only\n"
 	@printf "  make test-asr-quality Run local ASR dataset tooling tests\n"
 	@printf "  make asr-dataset      Prepare private long-dictation review drafts\n"
 	@printf "  make asr-review       Open a loopback audio/reference review server\n"
@@ -139,7 +140,9 @@ install-hooks:
 
 check: lint test
 
-test: validate-specs
+test: validate-specs unit-test
+
+unit-test:
 	DEVELOPER_DIR="$(DEVELOPER_DIR)" SDKROOT="$(MACOS_SDKROOT)" xcrun swift test --jobs "$(TEST_JOBS)" $(if $(TEST_FILTER),--filter "$(TEST_FILTER)",)
 
 test-asr-quality:
@@ -166,7 +169,7 @@ integration-test:
 		$(XCODEBUILD_CI_SIGNING) | if command -v "$(XCODEBUILD_FORMATTER)" >/dev/null 2>&1; then "$(XCODEBUILD_FORMATTER)"; else cat; fi
 
 validate-specs:
-	@command -v "$(OPENSPEC)" >/dev/null 2>&1 || (printf "OpenSpec is required. Install it with: npm install --global @fission-ai/openspec@1.8.0\n" >&2; exit 127)
+	@command -v "$(OPENSPEC)" >/dev/null 2>&1 || (printf "OpenSpec is required. Install it with: npm install --global @fission-ai/openspec@1.16.0\n" >&2; exit 127)
 	$(OPENSPEC) validate --specs --strict --no-interactive
 
 run: build

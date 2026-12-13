@@ -31,18 +31,15 @@ nonisolated enum MeetingAudioMasteringMode: Equatable, Sendable {
 final class AVFoundationMeetingAudioChunker: MeetingAudioChunker {
     private let outputDirectory: URL
     private let audioFileIO: MeetingAudioFileIO
-    private let microphoneDenoiser: AudioDenoising?
     private let mode: MeetingAudioMasteringMode
 
     init(
         outputDirectory: URL,
         audioFileIO: MeetingAudioFileIO = AVFoundationMeetingAudioFileIO(),
-        microphoneDenoiser: AudioDenoising? = nil,
         mode: MeetingAudioMasteringMode = .transcription
     ) {
         self.outputDirectory = outputDirectory
         self.audioFileIO = audioFileIO
-        self.microphoneDenoiser = microphoneDenoiser
         self.mode = mode
     }
 
@@ -52,7 +49,6 @@ final class AVFoundationMeetingAudioChunker: MeetingAudioChunker {
     ) async throws -> MeetingAudioChunkingResult {
         let outputDirectory = outputDirectory
         let audioFileIO = audioFileIO
-        let microphoneDenoiser = microphoneDenoiser
         let mode = mode
         return try await Task.detached(priority: .userInitiated) {
             try masterChunks(
@@ -61,7 +57,6 @@ final class AVFoundationMeetingAudioChunker: MeetingAudioChunker {
                 outputDirectory: outputDirectory,
                 fileManager: .default,
                 audioFileIO: audioFileIO,
-                microphoneDenoiser: microphoneDenoiser,
                 mode: mode
             )
         }.value
@@ -112,7 +107,6 @@ nonisolated private func masterChunks(
     outputDirectory: URL,
     fileManager: FileManager,
     audioFileIO: MeetingAudioFileIO,
-    microphoneDenoiser: AudioDenoising?,
     mode: MeetingAudioMasteringMode
 ) throws -> MeetingAudioChunkingResult {
     guard duration > 0 else {
@@ -138,25 +132,7 @@ nonisolated private func masterChunks(
         return MeetingAudioChunkingResult(chunks: [], temporaryURLs: [], sourceSpans: [])
     }
 
-    let denoisedSources =
-        mode == .rawMix
-        ? MeetingPreparedAudioSources(chunks: originalReadableChunks, temporaryURLs: [])
-        : prepareMicrophoneSources(
-            originalReadableChunks,
-            outputDirectory: outputDirectory,
-            fileManager: fileManager,
-            audioFileIO: audioFileIO,
-            microphoneDenoiser: microphoneDenoiser
-        )
-    let readableChunks = denoisedSources.chunks
-    var keepDenoisedSources = false
-    defer {
-        if !keepDenoisedSources {
-            for url in denoisedSources.temporaryURLs {
-                try? fileManager.removeItem(at: url)
-            }
-        }
-    }
+    let readableChunks = originalReadableChunks
 
     let sourceGains =
         mode == .rawMix
@@ -239,123 +215,11 @@ nonisolated private func masterChunks(
             duration: chunk.duration
         )
     }
-    keepDenoisedSources = true
     return MeetingAudioChunkingResult(
         chunks: [master],
-        temporaryURLs: denoisedSources.temporaryURLs + [outputURL],
+        temporaryURLs: [outputURL],
         sourceSpans: sourceSpans
     )
-}
-
-nonisolated private struct MeetingPreparedAudioSources {
-    var chunks: [MeetingAudioChunk]
-    var temporaryURLs: [URL]
-}
-
-nonisolated private func prepareMicrophoneSources(
-    _ chunks: [MeetingAudioChunk],
-    outputDirectory: URL,
-    fileManager: FileManager,
-    audioFileIO: MeetingAudioFileIO,
-    microphoneDenoiser: AudioDenoising?
-) -> MeetingPreparedAudioSources {
-    guard let microphoneDenoiser else {
-        return MeetingPreparedAudioSources(chunks: chunks, temporaryURLs: [])
-    }
-
-    var preparedChunks: [MeetingAudioChunk] = []
-    var temporaryURLs: [URL] = []
-    for chunk in chunks {
-        let prepared = prepareMicrophoneSource(
-            chunk,
-            outputDirectory: outputDirectory,
-            fileManager: fileManager,
-            audioFileIO: audioFileIO,
-            microphoneDenoiser: microphoneDenoiser
-        )
-        preparedChunks.append(prepared.chunk)
-        if let temporaryURL = prepared.temporaryURL {
-            temporaryURLs.append(temporaryURL)
-        }
-    }
-    return MeetingPreparedAudioSources(chunks: preparedChunks, temporaryURLs: temporaryURLs)
-}
-
-nonisolated private func prepareMicrophoneSource(
-    _ chunk: MeetingAudioChunk,
-    outputDirectory: URL,
-    fileManager: FileManager,
-    audioFileIO: MeetingAudioFileIO,
-    microphoneDenoiser: AudioDenoising
-) -> (chunk: MeetingAudioChunk, temporaryURL: URL?) {
-    guard chunk.source == .microphone else { return (chunk, nil) }
-
-    let outputURL =
-        outputDirectory
-        .appendingPathComponent("voicepen-meeting-denoised-\(UUID().uuidString)")
-        .appendingPathExtension("wav")
-    var writer: ExtendedAudioFileWriter?
-    do {
-        let processingFormat = try audioFileIO.processingFormat()
-        writer = try ExtendedAudioFileWriter(
-            outputURL: outputURL,
-            clientFormat: processingFormat,
-            fileFormat: audioFileIO.storageFormat(),
-            writeMode: .synchronous
-        )
-
-        let blockDuration: TimeInterval = 60
-        let endOffset = chunk.startOffset + chunk.duration
-        var blockStart = chunk.startOffset
-        var writtenSampleCount = 0
-        while blockStart < endOffset {
-            let requestedDuration = min(blockDuration, endOffset - blockStart)
-            let window = MeetingAudioChunk(
-                url: chunk.url,
-                source: chunk.source,
-                startOffset: blockStart,
-                duration: requestedDuration
-            )
-            guard let sampleWindow = try audioFileIO.readMonoSampleWindow(window, in: chunk),
-                !sampleWindow.samples.isEmpty
-            else {
-                break
-            }
-            let denoised = try microphoneDenoiser.process(
-                samples: sampleWindow.samples,
-                sampleRate: Int(audioFileIO.sampleRate.rounded())
-            )
-            guard denoised.count == sampleWindow.samples.count else {
-                throw MeetingRecordingError.captureFailed(
-                    "Meeting microphone noise suppression changed the audio duration."
-                )
-            }
-            try writer?.write(try pcmBuffer(samples: denoised, format: processingFormat))
-            writtenSampleCount += denoised.count
-            blockStart += sampleWindow.duration
-        }
-
-        guard writtenSampleCount > 0 else {
-            throw MeetingRecordingError.noCapturedAudio
-        }
-        try writer?.close()
-        writer = nil
-        let writtenDuration = Double(writtenSampleCount) / audioFileIO.sampleRate
-        return (
-            MeetingAudioChunk(
-                url: outputURL,
-                source: chunk.source,
-                startOffset: chunk.startOffset,
-                duration: min(chunk.duration, writtenDuration)
-            ),
-            outputURL
-        )
-    } catch {
-        try? writer?.close()
-        try? fileManager.removeItem(at: outputURL)
-        AppLogger.info("Meeting microphone noise suppression skipped: \(error.localizedDescription)")
-        return (chunk, nil)
-    }
 }
 
 nonisolated private enum MeetingSourceLevelNormalizer {

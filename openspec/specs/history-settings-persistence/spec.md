@@ -8,14 +8,7 @@ VoicePen needs to remember local settings, usage history, dictionary data, and t
 
 ### Requirement: History And Settings Persistence
 
-VoicePen SHALL preserve the behavior contract for this capability.
-
-VoicePen stores app data in a local SQLite database under Application Support, migrates schema as needed, normalizes settings values, stores voice history entries, filters history, and computes usage stats. It does not provide cloud sync, analytics events, remote telemetry, or multi-user account storage.
-
-The Sessions UI adopts the shared transcript workspace from `shared-transcript-workspace` capability. Sessions
-uses that shared layout for search, grouped saved-text navigation, the
-read-only center text surface, and sidebar placement while keeping
-session-specific persistence and actions here.
+VoicePen SHALL store app data locally in SQLite under Application Support, migrate schemas, normalize settings, store and filter voice history and compute usage stats. Cloud sync, analytics events, remote telemetry and multiple accounts are excluded. Sessions SHALL use `shared-transcript-workspace` for search, grouped navigation, read-only text and sidebar layout while retaining its own persistence and actions.
 
 #### Scenario: Database opens
 

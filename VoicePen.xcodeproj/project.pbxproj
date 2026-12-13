@@ -661,7 +661,7 @@
 			repositoryURL = "https://github.com/sindresorhus/KeyboardShortcuts";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 2.2.0;
+				minimumVersion = 3.1.0;
 			};
 		};
 		11953DBA2FA7000000ED707B /* XCRemoteSwiftPackageReference "Sparkle" */ = {
@@ -669,7 +669,7 @@
 			repositoryURL = "https://github.com/sparkle-project/Sparkle";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 2.9.1;
+				minimumVersion = 2.10.1;
 			};
 		};
 		11953DBD2FA7200000ED707B /* XCRemoteSwiftPackageReference "TOMLKit" */ = {
@@ -693,7 +693,7 @@
 			repositoryURL = "https://github.com/krzyzanowskim/STTextView";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 2.2.0;
+				minimumVersion = 2.4.1;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */

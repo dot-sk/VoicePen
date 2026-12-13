@@ -241,7 +241,7 @@ transcription.
 
 ### Requirement: Complete successful dictation latency
 
-VoicePen SHALL measure the elapsed duration from the accepted push-to-talk release request to completion of its text insertion attempt with a monotonic clock. It SHALL include recording finalization, model readiness, audio preparation, recognition, normalization, insertion, and intervening scheduling waits, exclude recording time before release and cleanup after insertion, and retain separate recording-finalization and model-readiness durations. The measurement describes completion of the app's insertion attempt, not confirmation that another app accepted the paste.
+VoicePen SHALL use a monotonic clock from accepted push-to-talk release through completion of the insertion attempt, including recording finalization, model readiness, audio preparation, recognition, normalization, insertion and scheduling waits. Retain separate finalization and readiness durations. Exclude prior recording and later cleanup. Completion measures the attempt without asserting that the target accepted the paste.
 
 #### Scenario: Successful dictation waits before insertion
 
@@ -261,7 +261,7 @@ VoicePen SHALL measure the elapsed duration from the accepted push-to-talk relea
 
 ### Requirement: Dictation uses the captured selected recognizer
 
-When GigaAM is selected, prepared dictation SHALL use that model's accepted local runtime and captured effective capabilities through the same application routing service used by Meetings. Existing Whisper-specific shared-client wording SHALL apply to Whisper requests; GigaAM requests SHALL use their own shared backend service. The existing capture, preprocessing, normalization, insertion, history, empty-output, and timeout contracts SHALL remain in effect. History SHALL identify the model that actually produced the result, regardless of later selection changes.
+Prepared GigaAM dictation SHALL use its accepted local runtime and captured capabilities through the shared Meeting routing service. Whisper retains its shared client and GigaAM uses its own shared backend. Preserve capture, preprocessing, normalization, insertion, history, empty-output and timeout contracts. History SHALL identify the actual recognizer regardless of later selection changes.
 
 #### Scenario: Complete GigaAM dictation
 
