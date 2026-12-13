@@ -2,7 +2,7 @@
 
 ### Requirement: Language selection can choose a compatible recognizer
 
-Settings and tray SHALL always expose the chosen language independently of effective decoding, overriding fixed selector restrictions. Nemotron stays English-only and GigaAM automatic CTC. For every language, prefer the last compatible model used, then the current compatible model, installed recommendation, first compatible installation, compatible recommendation or first compatible option. Never auto-download or change other decoding preferences.
+Settings and tray SHALL always expose the chosen language independently of effective decoding, overriding fixed selector restrictions. Nemotron stays English-only and GigaAM automatic Russian/English RNN-T. For every language, prefer the last compatible model used, then the current compatible model, installed recommendation, first compatible installation, compatible recommendation or first compatible option. Never auto-download or change other decoding preferences.
 
 #### Scenario: Return to Russian from Nemotron
 

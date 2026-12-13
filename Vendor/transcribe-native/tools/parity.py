@@ -1,7 +1,7 @@
-"""Frozen numerical gates and independent stock25 reference planning."""
+"""Frozen numerical gates and independent zapformer25 reference planning."""
 import numpy as np
 
-POLICY='stock25-v1'
+POLICY='zapformer25-v1'
 
 def validate_policy(native,reference):
     if native != reference or native not in {POLICY,'whole-input-diagnostic'}:
@@ -10,18 +10,9 @@ def validate_policy(native,reference):
 def window_plan(frames):
     if frames<=0: raise ValueError('nonpositive encoder length')
     if frames<=625: return [(0,frames,0,frames)]
-    count=(frames+524)//525
+    count=(frames+523)//524
     bounds=[frames*i//count for i in range(count+1)]
-    return [(a,b,max(0,a-50),min(frames,b+50)) for a,b in zip(bounds,bounds[1:])]
-
-def collapse(ids,blank):
-    out=[]
-    previous=None
-    for token in ids:
-        token=int(token)
-        if token!=blank and token!=previous: out.append(token)
-        previous=token
-    return out
+    return [(a,b,max(0,a-50)//2*2,min(frames,b+50)) for a,b in zip(bounds,bounds[1:])]
 
 def compare(native,reference,stage,storage):
     a=np.asarray(native,dtype=np.float64)

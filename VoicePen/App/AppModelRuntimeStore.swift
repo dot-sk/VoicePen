@@ -67,6 +67,7 @@ final class AppModelRuntimeStore {
         let hideOverlayAfter: @MainActor (TimeInterval) -> Void
         let updateStateAfterModelChange: @MainActor () -> Void
         let updateStateAfterIncompleteModelDownload: @MainActor () -> Void
+        let cleanupRetiredGigaAM: @MainActor () async -> Void
         let setError: @MainActor (Error) -> Void
     }
 
@@ -127,6 +128,9 @@ final class AppModelRuntimeStore {
 
                 environment.updateStateAfterModelChange()
                 _ = scheduleModelWarmupIfInstalled()
+                if model.id == VoicePenConfig.gigaAMModelId {
+                    await environment.cleanupRetiredGigaAM()
+                }
             } catch is CancellationError {
                 guard state.activeModelDownloadID == downloadID else { return }
                 clearActiveModelDownload()

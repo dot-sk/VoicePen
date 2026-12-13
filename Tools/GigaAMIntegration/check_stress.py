@@ -1,36 +1,42 @@
-"""Validate recorded native window coverage for the two-hour adapter fixture."""
+"""Validate the v4 two-hour adapter result and source-relative speech positions."""
 import argparse
 import json
-import re
+import math
 from pathlib import Path
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--log", type=Path, required=True)
 parser.add_argument("--result", type=Path, required=True)
 parser.add_argument("--output", type=Path, required=True)
 args = parser.parse_args()
 result = json.loads(args.result.read_text())
-if result["status"] != "completed" or result["input_samples"] != 115_200_000 or result["anchor_occurrences"] < 2:
+
+if result["status"] != "completed" or result["duration_s"] != 7200 or result["input_samples"] != 115_200_000:
     raise ValueError("Incomplete two-hour adapter result")
-pattern = r"stock25 window=(\d+) retained=(\d+):(\d+) encoded=(\d+):(\d+) mel=(\d+):(\d+)"
-windows = [tuple(map(int, row)) for row in re.findall(pattern, args.log.read_text())]
-if not windows:
-    raise ValueError("Missing native window evidence")
-cursor = 0
-for index, (number, start, end, encoded_start, encoded_end, mel_start, mel_end) in enumerate(windows):
-    if number != index or start != cursor or not encoded_start <= start < end <= encoded_end:
-        raise ValueError(f"Gap, duplication or invalid retention at window {index}")
-    if encoded_end - encoded_start > 625 or mel_end - mel_start > 2500:
-        raise ValueError(f"Changed 25-second bound at window {index}")
-    cursor = end
-if cursor != 180_000:
-    raise ValueError(f"Incomplete stitched frame coverage: {cursor}")
+if (
+    result["package_id"] != "voicepen-gigaam-v4-1"
+    or result["model_sha256"] != "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29"
+    or not result["native_backend"].startswith("MTL")
+):
+    raise ValueError("Expected the pinned GigaAM v4 Q8_0 runtime on Metal")
+speech_duration = result["speech_duration_s"]
+first_start = result["first_word_start_s"]
+last_end = result["last_word_end_s"]
+if (
+    not 0 < speech_duration < result["duration_s"] / 2
+    or not 0 <= first_start < speech_duration
+    or not result["duration_s"] - speech_duration < last_end <= result["duration_s"] + 0.04
+    or result["anchor_occurrences"] < 2
+):
+    raise ValueError("Missing or mistimed speech at a fixture boundary")
+if not math.isfinite(result["wall_s"]) or result["wall_s"] <= 0 or result["peak_rss_bytes"] <= 0:
+    raise ValueError("Missing execution measurements")
+
 evidence = {
-    "input_samples": result["input_samples"], "retained_frames": cursor,
-    "window_count": len(windows), "contiguous_retention": True,
-    "bounded_25_seconds": True, "anchor_occurrences": result["anchor_occurrences"],
-    "wall_s": result["wall_s"], "peak_rss_bytes": result["peak_rss_bytes"],
-    "model_sha256": result["model_sha256"], "package_id": result["package_id"],
+    key: result[key]
+    for key in (
+        "duration_s", "input_samples", "speech_duration_s", "first_word_start_s", "last_word_end_s",
+        "anchor_occurrences", "wall_s", "peak_rss_bytes", "model_sha256", "package_id", "native_backend",
+    )
 }
 args.output.write_text(json.dumps(evidence, indent=2) + "\n")
 print(json.dumps(evidence))

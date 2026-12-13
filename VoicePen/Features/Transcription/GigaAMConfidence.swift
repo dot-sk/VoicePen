@@ -15,16 +15,34 @@ nonisolated struct GigaAMAlignedToken: Sendable {
 }
 
 nonisolated enum GigaAMConfidence {
-    static let reviewThreshold: Float = 0.6
+    static let reviewThreshold: Float = 0.4
 
     static func extract(text: String, tokens: [GigaAMAlignedToken]) -> TranscriptConfidence? {
-        let pieces = tokens.map { $0.text.replacingOccurrences(of: "▁", with: " ") }
-        let reconstructed = pieces.joined()
-        guard !tokens.isEmpty, reconstructed.trimmingCharacters(in: .whitespacesAndNewlines) == text.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        guard let pieces = GigaAMTokenText.matchingPieces(text: text, tokens: tokens) else { return nil }
         let evidence = zip(tokens, pieces).map { token, piece in
-            RecognitionTokenConfidence(bytes: Array(piece.utf8), probability: token.probability ?? .nan)
+            RecognitionTokenConfidence(bytes: piece, probability: token.probability ?? .nan)
         }
-        return TranscriptConfidence.extract(text: reconstructed, tokens: evidence, reviewThreshold: reviewThreshold)?
-            .remapped(from: reconstructed, to: text)
+        return TranscriptConfidence.extract(text: text, tokens: evidence, reviewThreshold: reviewThreshold)
+    }
+}
+
+nonisolated enum GigaAMTokenText {
+    static func matchingPieces(text: String, tokens: [GigaAMAlignedToken]) -> [[UInt8]]? {
+        guard !tokens.isEmpty else { return nil }
+        var pieces = tokens.map { token -> [UInt8] in
+            let bytes = token.text.utf8
+            if bytes.count == 6, token.text.hasPrefix("<0x"), token.text.hasSuffix(">"),
+                let byte = UInt8(String(token.text.dropFirst(3).dropLast()), radix: 16)
+            {
+                return [byte]
+            }
+            return Array(token.text.replacingOccurrences(of: "▁", with: " ").utf8)
+        }
+        // The native SentencePiece decoder strips one initial ASCII space.
+        if let first = pieces.firstIndex(where: { !$0.isEmpty }), pieces[first].first == 0x20 {
+            pieces[first].removeFirst()
+        }
+        guard pieces.joined().elementsEqual(text.utf8) else { return nil }
+        return pieces
     }
 }

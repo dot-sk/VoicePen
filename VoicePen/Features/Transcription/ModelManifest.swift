@@ -39,9 +39,9 @@ nonisolated struct ModelManifestModel: Codable, Equatable, Identifiable, Sendabl
         switch backendKind {
         case .whisperCpp:
             return true
-        case .gigaAM, .nemotron:
+        case .nemotron:
             return false
-        case .unsupported:
+        case .gigaAM, .unsupported:
             return capabilities?.timestamps ?? false
         }
     }

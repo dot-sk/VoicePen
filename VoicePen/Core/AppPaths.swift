@@ -172,6 +172,40 @@ nonisolated struct AppPaths: @unchecked Sendable {
         try fileManager.removeItem(at: directory)
     }
 
+    func removeRetiredGigaAMArtifacts(afterVerifying replacement: ModelManifestModel) throws {
+        let legacyID = VoicePenConfig.retiredGigaAMModelId
+        guard try isManagedModelDirectory(for: legacyID) else { return }
+
+        let weights = userModelFile(for: legacyID, fileName: "gigaam-600m-F16.gguf")
+        let artifacts = [weights, weights.appendingPathExtension("partial"), userModelCompletionMarker(for: legacyID)]
+        guard try artifacts.contains(where: { try itemType(at: $0) == .typeRegular }),
+            replacement.id == VoicePenConfig.gigaAMModelId, let asset = replacement.remoteFile,
+            replacement.isInstalled(paths: self)
+        else { return }
+        let current = userModelFile(for: replacement.id, fileName: replacement.localArtifactFileName)
+        try VerifiedModelAssetDownloader().verify(asset, at: current)
+        for artifact in artifacts {
+            if try itemType(at: artifact) == .typeRegular {
+                try fileManager.removeItem(at: artifact)
+            }
+        }
+    }
+
+    func isManagedModelDirectory(for modelId: String) throws -> Bool {
+        for directory in [applicationSupportDirectory, userModelsDirectory, userModelDirectory(for: modelId)] {
+            guard try itemType(at: directory) == .typeDirectory else { return false }
+        }
+        return true
+    }
+
+    private func itemType(at url: URL) throws -> FileAttributeType? {
+        do {
+            return try fileManager.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            return nil
+        }
+    }
+
     func cleanOldTemporaryAudioFiles(olderThan maxAge: TimeInterval = 24 * 60 * 60) throws {
         guard fileManager.fileExists(atPath: tempAudioDirectory.path) else { return }
 

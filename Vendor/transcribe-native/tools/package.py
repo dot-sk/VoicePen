@@ -15,7 +15,7 @@ def files(root):
 
 def verify(root):
     manifest=json.loads((root/'manifest.json').read_text())
-    if manifest['schema_version']!=1 or manifest['interface_version']!='0.4.0' or manifest['target']['deployment_target']!='15.0':raise ValueError('incompatible manifest/interface')
+    if manifest['schema_version']!=1 or manifest['interface_version']!='0.5.2' or manifest['target']['deployment_target']!='15.0':raise ValueError('incompatible manifest/interface')
     links={str(p.relative_to(root)):str(p.readlink()) for p in sorted(root.rglob('*')) if p.is_symlink()}
     if links!=manifest.get('symlinks',{}):raise ValueError('altered package symlink')
     for path in links:
@@ -30,6 +30,8 @@ def verify(root):
 def package(source,build,output,model):
     if output.exists():raise ValueError('output already exists')
     pins=json.loads((ROOT/'pins.json').read_text())
+    if sha256(model) != pins['model']['gguf_sha256']:raise ValueError('unrecognized v4 GGUF')
+    if not (source/'VOICEPEN_SOURCE.json').is_file():raise ValueError('missing pinned source provenance')
     output.mkdir(parents=True)
     framework=output/'VoicePenGigaAM.framework'
     shutil.copytree(build/'src/VoicePenGigaAM.framework',framework,symlinks=True)
@@ -60,7 +62,7 @@ def package(source,build,output,model):
     build_version=subprocess.check_output(['otool','-l',str(binary)],text=True).split('LC_BUILD_VERSION',1)[1]
     sdk=re.search(r'\bsdk ([0-9.]+)',build_version).group(1)
     symlinks={str(p.relative_to(output)):str(p.readlink()) for p in sorted(output.rglob('*')) if p.is_symlink()}
-    manifest={'schema_version':1,'candidate':pins['candidate'],'acceptance':'unaccepted','interface_version':'0.4.0','target':pins['target'],'profile':pins['profile'],'head_decision':pins['head_decision'],'upstream':pins['upstream'],'ggml':pins['ggml'],'model':{**pins['model'],'gguf_sha256':sha256(model)},'metal_resources':'embedded, framework-owned source; no bundle/env/cwd lookup','objc_resource_classes':[],'build_inputs':{'compiler':'AppleClang '+compiler_version,'compiler_configuration_sha256':sha256(compiler_file),'sdk':sdk,'flags':{'configuration':'Release','TRANSCRIBE_ISOLATED_FRAMEWORK':True,'TRANSCRIBE_BUILD_SHARED':False,'GGML_METAL_EMBED_LIBRARY':True,'TRANSCRIBE_ENABLE_VALIDATION_HOOKS':False,'TRANSCRIBE_USE_OPENMP':False,'parallelism':2,'linker_uuid':'toolchain-generated; required for consumer linkage','signing':'unsigned local candidate'}},'source':json.loads((source/'VOICEPEN_SOURCE.json').read_text()) if (source/'VOICEPEN_SOURCE.json').exists() else {'status':'development tree, not reproducible acceptance'},'symlinks':symlinks,'licenses':[str(p.relative_to(output)) for p in licenses.iterdir() if p.is_file()],'files':files(output)}
+    manifest={'schema_version':1,'candidate':pins['candidate'],'acceptance':'unaccepted','interface_version':'0.5.2','target':pins['target'],'profile':pins['profile'],'head_decision':pins['head_decision'],'upstream':pins['upstream'],'ggml':pins['ggml'],'model':{**pins['model'],'gguf_sha256':sha256(model)},'metal_resources':'embedded, framework-owned source; no bundle/env/cwd lookup','objc_resource_classes':[],'build_inputs':{'compiler':'AppleClang '+compiler_version,'compiler_configuration_sha256':sha256(compiler_file),'sdk':sdk,'flags':{'configuration':'Release','TRANSCRIBE_ISOLATED_FRAMEWORK':True,'TRANSCRIBE_BUILD_SHARED':False,'GGML_METAL_EMBED_LIBRARY':True,'TRANSCRIBE_ENABLE_VALIDATION_HOOKS':False,'TRANSCRIBE_USE_OPENMP':False,'parallelism':2,'linker_uuid':'toolchain-generated; required for consumer linkage','signing':'unsigned local candidate'}},'source':json.loads((source/'VOICEPEN_SOURCE.json').read_text()) if (source/'VOICEPEN_SOURCE.json').exists() else {'status':'development tree, not reproducible acceptance'},'symlinks':symlinks,'licenses':[str(p.relative_to(output)) for p in sorted(licenses.iterdir()) if p.is_file()],'files':files(output)}
     (output/'manifest.json').write_text(json.dumps(manifest,indent=2,sort_keys=True)+'\n')
     verify(output)
     print(json.dumps({'candidate':manifest['candidate'],'library_sha256':sha256(binary),'model_sha256':sha256(model),'exported_symbols':len(symbols),'accepted':False}))

@@ -32,8 +32,8 @@ class AcceptanceTests(unittest.TestCase):
         self.entries=[{'id':'a','reference':'one two'}]
         self.calls=[{'sample_id':'a','repeat':i,'text':'one two','status':0,'native_wall_s':.1} for i in range(3)]
         self.oracle=[{'sample_id':'a','text':'one two'}]
-        self.identity={'window_policy':'stock25-v1','role':'native-F16','model_sha256':'native'}
-        self.reference={'window_policy':'stock25-v1','role':'matched-window-F32-oracle','model_sha256':'reference'}
+        self.identity={'window_policy':'zapformer25-v1','role':'native-F16','model_sha256':'native'}
+        self.reference={'window_policy':'zapformer25-v1','role':'matched-window-F32-oracle','model_sha256':'reference'}
     def test_candidate_failures_remain_unaccepted(self):
         from evaluate import evaluate
         passed=evaluate(self.entries,self.calls,self.oracle,self.calls,self.identity,self.reference)

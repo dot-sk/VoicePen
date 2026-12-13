@@ -1,19 +1,11 @@
 # VoicePen GigaAM package
 
-Both app and SwiftPM consume this local binary wrapper. Its framework contains
-private ggml and embedded Metal kernels. It does not depend on Python or MLX.
+Xcode and SwiftPM share the checked-in arm64 v4 XCFramework. The candidate manifest pins source, dependencies, licenses, resources, binary and model identities. It remains a local evaluation candidate pending the full quality and distribution checks.
 
-The current `candidate-manifest.json` is an **unaccepted local candidate**.
-Prepare it for integration evaluation with:
+To refresh this wrapper from an identical verified local package, run
 
 ```sh
-bash scripts/prepare-gigaam-runtime.sh .local/asr-quality/native-gigaam-600m/package --allow-unaccepted-candidate
+bash scripts/prepare-gigaam-runtime.sh .local/asr-quality/v4-probe/package --allow-unaccepted-candidate
 ```
 
-The preparation command compares the exact manifest and verifies every packaged
-file digest. Artifacts and weights stay outside Git. Reproduce the native
-package using `Vendor/transcribe-native/README.md`. Release adoption requires the
-predecessor acceptance gates, an accepted manifest, model-assets publication,
-and application integration evidence. A candidate build is not a distributable
-release. Keep `candidate-manifest.json` updated only after reviewing the new
-package and rerunning affected gates.
+The script verifies the exact candidate manifest before replacing artifacts. See [native rebuild](../transcribe-native/README.md) and [integration evidence](../../Docs/gigaam-integration.md).

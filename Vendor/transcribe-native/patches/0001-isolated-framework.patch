@@ -1,0 +1,46 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -43,6 +43,10 @@
+     if(_transcribe_git_sha)
+         set(TRANSCRIBE_BUILD_COMMIT "${_transcribe_git_sha}")
+     endif()
++endif()
++option(TRANSCRIBE_ISOLATED_FRAMEWORK "Build private VoicePen framework" OFF)
++if(TRANSCRIBE_ISOLATED_FRAMEWORK)
++    set(TRANSCRIBE_BUILD_COMMIT "1690f288+voicepen-gigaam-v4-1")
+ endif()
+ message(STATUS "transcribe version: ${PROJECT_VERSION} (commit ${TRANSCRIBE_BUILD_COMMIT})")
+ 
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -10,7 +10,10 @@
+ # them at runtime via the ggml device registry; no per-backend compile
+ # defs are needed on libtranscribe itself.
+ 
+-add_library(transcribe
++if(TRANSCRIBE_ISOLATED_FRAMEWORK)
++    set(_transcribe_kind SHARED)
++endif()
++add_library(transcribe ${_transcribe_kind}
+     transcribe.cpp
+     transcribe-asr.cpp
+     transcribe-diarize.cpp
+@@ -345,3 +348,14 @@
+ endif()
+ 
+ transcribe_apply_warnings(transcribe)
++
++if(TRANSCRIBE_ISOLATED_FRAMEWORK)
++    if(NOT APPLE OR TRANSCRIBE_BUILD_SHARED OR NOT GGML_METAL_EMBED_LIBRARY)
++        message(FATAL_ERROR "Isolated framework requires Apple, private static ggml and embedded Metal resources")
++    endif()
++    set_target_properties(transcribe PROPERTIES FRAMEWORK TRUE FRAMEWORK_VERSION A
++        OUTPUT_NAME VoicePenGigaAM MACOSX_FRAMEWORK_IDENTIFIER "local.voicepen.gigaam"
++        MACOSX_FRAMEWORK_SHORT_VERSION_STRING "0.5.2" MACOSX_FRAMEWORK_BUNDLE_VERSION "1"
++        INSTALL_NAME_DIR "@rpath" BUILD_WITH_INSTALL_NAME_DIR TRUE)
++    target_link_options(transcribe PRIVATE "LINKER:-exported_symbols_list,${PROJECT_SOURCE_DIR}/voicepen.exports")
++endif()
+--- /dev/null
++++ b/voicepen.exports
+@@ -0,0 +1 @@
++_transcribe_*

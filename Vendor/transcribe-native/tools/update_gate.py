@@ -6,11 +6,11 @@ from pathlib import Path
 from package import verify
 from prepare import ROOT,sha256
 
-REQUIRED={'contracts','loader','boundary','numerical_f16','numerical_f32','speech_languages','corpus','package_clients','reproducibility','existing_v3_profiles','upstream_suite','licenses'}
+REQUIRED={'contracts','loader','boundary','official_e2e','q8_parity','speech_languages','corpus','package_clients','reproducibility','whisper_coexistence','upstream_suite','licenses'}
 
 
 def validation_inputs_sha256():
-    inputs=[ROOT/name for name in ['pins.json','model-config.json','tensor-schema.json']]
+    inputs=[ROOT/name for name in ['pins.json']]
     for folder in ['tools','tests','patches','schema','fixtures','licenses']:
         inputs.extend(path for path in (ROOT/folder).rglob('*') if path.is_file() and '__pycache__' not in path.parts)
     hashes={str(path.relative_to(ROOT)):sha256(path) for path in sorted(inputs)}

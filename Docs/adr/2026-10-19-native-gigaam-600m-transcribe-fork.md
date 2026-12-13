@@ -1,6 +1,6 @@
 ---
 id: ADR-0013
-status: proposed
+status: superseded
 date: 2026-10-19
 ---
 

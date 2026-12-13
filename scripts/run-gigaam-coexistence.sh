@@ -5,6 +5,14 @@ gigaam="${1:?Usage: run-gigaam-coexistence.sh GIGAAM_GGUF WHISPER_BIN MONO_16K_F
 whisper="${2:?WHISPER_BIN required}"
 pcm="${3:?MONO_16K_FLOAT32_PCM required}"
 output="${4:?OUTPUT_DIR required}"
+gigaam="$(cd "$(dirname "$gigaam")" && pwd)/$(basename "$gigaam")"
+whisper="$(cd "$(dirname "$whisper")" && pwd)/$(basename "$whisper")"
+pcm="$(cd "$(dirname "$pcm")" && pwd)/$(basename "$pcm")"
+read -r digest _ < <(shasum -a 256 "$gigaam")
+[[ "$digest" == "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29" ]] || {
+  printf 'Expected pinned GigaAM v4 Q8_0 weights\n' >&2
+  exit 65
+}
 [[ ! -e "$output" ]] || { printf 'Refusing to overwrite coexistence evidence\n' >&2; exit 73; }
 mkdir -p "$output/Frameworks"
 output="$(cd "$output" && pwd)"
@@ -33,4 +41,4 @@ if rg 'Class .* is implemented in both' "$output/run.log"; then
   exit 65
 fi
 rg '^\{"orders"' "$output/run.log" > "$output/result.json"
-printf 'Verified both native load orders and cancellation/reuse: %s\n' "$output/result.json"
+printf 'Verified both native load orders, v4 token evidence and cancellation/reuse: %s\n' "$output/result.json"
