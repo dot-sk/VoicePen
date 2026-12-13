@@ -64,7 +64,7 @@ VoicePen SHALL visually distinguish low-confidence words in Sessions detail and 
 
 ### Requirement: GigaAM provides native dictation review evidence
 
-VoicePen SHALL expose usable confidence evidence from the selected supported GigaAM CTC result without a second inference pass, requiring timestamps, changing model weights, or changing greedy text decoding. The native backend SHALL retain normalized finite probabilities for emitted symbols when scores are valid and SHALL distinguish missing scores from low confidence. It SHALL preserve decoded token IDs, order, timing positions, and the existing handling of blank-separated repetitions and long-recording windows.
+VoicePen SHALL expose confidence from the selected supported GigaAM CTC result without a second pass, requiring timestamps, changing weights or altering greedy decoding. The native backend SHALL retain finite normalized probabilities for emitted symbols with valid scores, distinguish missing scores from low confidence and preserve decoded token IDs, order, timing positions, blank-separated repetitions and long-recording window behavior.
 
 #### Scenario: GigaAM dictation produces valid symbol probabilities
 

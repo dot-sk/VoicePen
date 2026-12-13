@@ -8,11 +8,7 @@ hard to cover with trigger lists. VoicePen needs an experimental LLM parser that
 classifies only supported first-party intents without asking the model to invent
 shell commands.
 
-## Requirements
-
-### Requirement: Experimental LLM Intent Parser
-
-VoicePen SHALL preserve the behavior contract for this capability.
+## Scope
 
 VoicePen provides an experimental intent parsing use case backed by the
 standalone structured-output LLM provider layer from `structured-llm-provider-layer` capability. The feature is
@@ -27,6 +23,12 @@ renders supported intents through local deterministic command templates.
 The intent parser owns the prompt, registry, validation, confidence policy,
 privacy gates, and typed result. Command rendering and execution remain
 deterministic and allowlist-based.
+
+## Requirements
+
+### Requirement: Experimental LLM Intent Parser
+
+VoicePen SHALL keep intent parsing off by default and apply the configured privacy, candidate and allowlist checks before rendering commands locally.
 
 #### Scenario: [developer.intentparser].enabled is absent
 

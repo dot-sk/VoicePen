@@ -2,7 +2,7 @@
 
 ### Requirement: Nemotron English is an optional local recognizer
 
-VoicePen SHALL offer Nemotron Speech English 0.6B in the existing persistent model selector. It SHALL preserve existing valid selections, the recommended Whisper model and other installed models. Nemotron SHALL use fixed English greedy RNNT recognition without decoder glossary prompting, configurable decoding, VAD or timestamp output. Saved preferences for other models SHALL remain intact. This model-specific capability contract supersedes the general bundled timestamp-capability clause for Nemotron.
+VoicePen SHALL offer Nemotron Speech English 0.6B in the persistent model selector, preserving valid selections, the recommended Whisper model, other installations and their preferences. Nemotron SHALL use English greedy RNNT without decoder glossary prompts, configurable decoding, VAD or timestamps. This overrides the general bundled timestamp-capability clause for Nemotron.
 
 #### Scenario: Select Nemotron with saved multilingual preferences
 
@@ -16,7 +16,7 @@ VoicePen SHALL offer Nemotron Speech English 0.6B in the existing persistent mod
 
 ### Requirement: Nemotron installation uses verified immutable upstream files
 
-Nemotron SHALL use the existing confirmed, proxy-aware model download, progress, cancellation, timeout and retry lifecycle. As a model-specific exception to GitHub-only ASR delivery, its files SHALL come from a bundled immutable upstream Hugging Face revision with exact sizes and SHA-256 digests. Readiness SHALL require the complete revision-compatible installation. Failed, canceled or corrupt downloads SHALL remain retryable. Deletion SHALL release idle model resources, reject active use and remove only that model's managed installation.
+Nemotron SHALL reuse confirmed proxy-aware downloads, progress, cancellation, timeout and retry. As an exception to GitHub-only delivery, pin an immutable Hugging Face revision, exact sizes and SHA-256 in the bundled manifest. Readiness requires a complete compatible installation. Failed, canceled or corrupt downloads remain retryable. Deletion SHALL reject active use, release idle resources and remove only managed Nemotron files.
 
 #### Scenario: Install Nemotron
 

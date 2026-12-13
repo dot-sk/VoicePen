@@ -37,6 +37,7 @@ struct DictationPipelineResult: Equatable, Sendable {
 final class DictationPipeline {
     typealias LLMIntentParserFactory = @Sendable (UserConfig) -> Result<any LLMIntentParsing, LLMClientError>
 
+    private let microphoneDenoiserProvider: () -> (any MicrophoneDenoising)?
     private let recorder: AudioRecordingClient
     private let audioPreprocessor: AudioPreprocessingClient
     private let transcriber: TranscriptionClient
@@ -59,10 +60,12 @@ final class DictationPipeline {
     private let minimumRecordingDuration: TimeInterval
     private let processingTimeout: Duration
     private let now: () -> ContinuousClock.Instant
+    private var captureFailureHandler: @MainActor @Sendable () -> Void = {}
     private var activeInputGainRestoreToken: DefaultInputGainRestoreToken?
 
     init(
         recorder: AudioRecordingClient,
+        microphoneDenoiserProvider: @escaping () -> (any MicrophoneDenoising)? = { nil },
         audioPreprocessor: AudioPreprocessingClient = PassthroughAudioPreprocessingClient(),
         transcriber: TranscriptionClient,
         dictionaryStore: DictionaryStore,
@@ -84,6 +87,7 @@ final class DictationPipeline {
         processingTimeout: Duration = VoicePenConfig.dictationProcessingTimeout,
         now: @escaping () -> ContinuousClock.Instant = { .now }
     ) {
+        self.microphoneDenoiserProvider = microphoneDenoiserProvider
         self.recorder = recorder
         self.audioPreprocessor = audioPreprocessor
         self.transcriber = transcriber
@@ -108,15 +112,30 @@ final class DictationPipeline {
         self.now = now
     }
 
-    func start() async throws {
-        overlay.show(.recordingStarting(startedAt: Date()))
+    func setCaptureFailureHandler(_ callback: @escaping @MainActor @Sendable () -> Void) {
+        captureFailureHandler = callback
+    }
 
+    func start() async throws {
+        let acceptedAt = now()
+        let denoiser = microphoneDenoiserProvider()
+        let failureHandler = captureFailureHandler
+        overlay.show(.recordingStarting(startedAt: Date()))
+        await recorder.setCaptureFailureHandler { Task { @MainActor in failureHandler() } }
+        await recorder.configureDenoising(denoiser)
+        let gainStartedAt = now()
         activeInputGainRestoreToken =
             boostDictationInputGainProvider() && shouldEnableDictationInputGainProvider()
             ? await inputGainController.boostDefaultInputGain()
             : nil
 
+        let gainFinishedAt = now()
+        AppLogger.info(
+            String(
+                format: "Dictation startup preparation: dispatch=%.3fs, gain=%.3fs", elapsedSeconds(from: acceptedAt, to: gainStartedAt),
+                elapsedSeconds(from: gainStartedAt, to: gainFinishedAt)))
         do {
+            try Task.checkCancellation()
             try await recorder.startRecording()
         } catch {
             await restoreInputGainIfNeeded()
@@ -125,6 +144,11 @@ final class DictationPipeline {
 
         let startedAt = Date()
         await overlay.show(.recording(startedAt: startedAt, level: nil))
+    }
+
+    private func elapsedSeconds(from start: ContinuousClock.Instant, to end: ContinuousClock.Instant) -> Double {
+        let components = start.duration(to: end).components
+        return Double(components.seconds) + Double(components.attoseconds) / 1e18
     }
 
     func setDictationInputGainEligibility(_ provider: @escaping () -> Bool) {
@@ -210,7 +234,7 @@ final class DictationPipeline {
         let transcriptionAudioURL: URL
         do {
             let measured = try await measure {
-                try await audioPreprocessor.preprocess(audioURL: recording.url)
+                try await audioPreprocessor.preprocess(audioURL: recording.url, processedSamples: recording.processedSamples)
             }
             transcriptionAudioURL = measured.value
             timings.preprocessing = measured.elapsed

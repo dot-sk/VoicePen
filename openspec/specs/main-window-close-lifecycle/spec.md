@@ -6,11 +6,7 @@ The main window can be closed with the standard title-bar close button while Voi
 actively recording or waiting for user workflow. The app should continue running in the
 tray without being terminated, while presenting as an accessory in the Dock.
 
-## Requirements
-
-### Requirement: Main Window Close Lifecycle
-
-VoicePen SHALL preserve the behavior contract for this capability.
+## Scope
 
 When the main window is closed, VoicePen keeps running and status bar workflows (dictation,
 meeting recording, reminders, and existing menu commands) remain available from the tray.
@@ -20,6 +16,12 @@ When a user opens VoicePen from the tray, main menu, or Dock reopen path, the ma
 available again and the Dock icon should reappear.
 
 The main window is owned by `MainWindowController` as an AppKit `GlassMainWindow` with SwiftUI content hosted through `NSHostingController`. Closing the window switches activation policy in `NSWindowDelegate.windowWillClose`.
+
+## Requirements
+
+### Requirement: Main Window Close Lifecycle
+
+VoicePen SHALL keep tray workflows running after the main window closes, hide the Dock icon on close and restore it when the window reopens.
 
 #### Scenario: Main window closes
 

@@ -7,24 +7,39 @@ nonisolated final class LiveAudioRecordingClient: NSObject, AudioRecordingClient
     private let microphoneCapture: CoreAudioMicrophoneCapturing
     private let workerQueue = DispatchQueue(label: "voicepen.live-audio-recording", qos: .userInitiated)
     private let recordingMeter = LiveRecordingMeter()
-    private var preparedCapture: PreparedAudioCapture?
+    private let now: @Sendable () -> TimeInterval
+    private var onCaptureFailure: @Sendable () -> Void
     private var session: LiveAudioRecordingSession?
+    private var denoiser: (any MicrophoneDenoising)?
     private var shouldInvalidatePreparedCaptureAfterRecording = false
 
     init(
         tempDirectory: URL,
         fileManager: FileManager = .default,
-        microphoneCapture: CoreAudioMicrophoneCapturing = CoreAudioMicrophoneCapture()
+        microphoneCapture: CoreAudioMicrophoneCapturing = CoreAudioMicrophoneCapture(),
+        now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        onCaptureFailure: @escaping @Sendable () -> Void = {}
     ) {
         self.tempDirectory = tempDirectory
         self.fileManager = fileManager
         self.microphoneCapture = microphoneCapture
+        self.now = now
+        self.onCaptureFailure = onCaptureFailure
+    }
+
+    func setCaptureFailureHandler(_ callback: @escaping @Sendable () -> Void) async {
+        await performOnWorker { [self] in onCaptureFailure = callback }
+    }
+
+    func configureDenoising(_ denoiser: (any MicrophoneDenoising)?) async {
+        await performOnWorker { [self] in self.denoiser = denoiser }
     }
 
     func prepareForRecording() async {
         do {
             try await performOnWorker { [self] in
-                try prepareForRecordingOnWorker()
+                guard session == nil else { return }
+                try microphoneCapture.prepare()
             }
         } catch {
             AppLogger.error("Failed to prepare dictation microphone capture: \(error.localizedDescription)")
@@ -33,136 +48,100 @@ nonisolated final class LiveAudioRecordingClient: NSObject, AudioRecordingClient
 
     func invalidatePreparedRecording() async {
         await performOnWorker { [self] in
-            invalidatePreparedRecordingOnWorker()
+            guard session == nil else {
+                shouldInvalidatePreparedCaptureAfterRecording = true
+                return
+            }
+            microphoneCapture.teardown()
+            recordingMeter.reset()
         }
     }
 
     func startRecording() async throws {
-        try await performOnWorker { [self] in
-            try startRecordingOnWorker()
+        let requestedAt = DispatchTime.now().uptimeNanoseconds
+        let startedSession = try await performOnWorker { [self] in
+            try startRecordingOnWorker(requestedAt: requestedAt)
+        }
+        do {
+            try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                try await startedSession.source.waitUntilReady()
+            } onCancel: { [self] in
+                workerQueue.async {
+                    self.cancelSession(startedSession)
+                }
+            }
+        } catch {
+            await performOnWorker { [self] in
+                cancelSession(startedSession)
+                if !(error is CancellationError) { microphoneCapture.teardown() }
+            }
+            throw error
         }
     }
 
     func stopRecording() async throws -> RecordingResult? {
         try await performOnWorker { [self] in
-            try stopRecordingOnWorker()
+            guard let session else { return nil }
+            self.session = nil
+            defer {
+                if shouldInvalidatePreparedCaptureAfterRecording {
+                    microphoneCapture.teardown()
+                    shouldInvalidatePreparedCaptureAfterRecording = false
+                }
+                recordingMeter.reset()
+            }
+            do {
+                return try session.stop()
+            } catch {
+                microphoneCapture.teardown()
+                throw error
+            }
         }
     }
 
-    func currentLevel() -> Double? {
-        recordingMeter.currentLevel()
-    }
+    func currentLevel() -> Double? { recordingMeter.currentLevel() }
 
-    private func prepareForRecordingOnWorker() throws {
-        guard session == nil else { return }
-        if let preparedCapture {
-            try preparedCapture.prepare()
-            return
-        }
-
-        preparedCapture = try makePreparedCapture()
-    }
-
-    private func invalidatePreparedRecordingOnWorker() {
-        guard session == nil else {
-            shouldInvalidatePreparedCaptureAfterRecording = true
-            return
-        }
-        preparedCapture?.teardown()
-        preparedCapture = nil
-        recordingMeter.reset()
-    }
-
-    private func startRecordingOnWorker() throws {
+    private func startRecordingOnWorker(requestedAt: UInt64) throws -> LiveAudioRecordingSession {
         guard session == nil else { throw RecordingError.alreadyRecording }
-
-        if preparedCapture == nil {
-            preparedCapture = try makePreparedCapture()
-        }
-        guard let preparedCapture else {
-            throw RecordingError.couldNotStart
-        }
-
+        let prepareAt = DispatchTime.now().uptimeNanoseconds
+        try microphoneCapture.prepare()
+        let preparedAt = DispatchTime.now().uptimeNanoseconds
         try fileManager.createDirectory(at: tempDirectory, withIntermediateDirectories: true)
         let url = tempDirectory.appendingPathComponent("voicepen-\(UUID().uuidString).wav")
-
-        let converter: PCMStreamConverter
-        do {
-            converter = try preparedCapture.makeConverter()
-        } catch {
-            throw RecordingError.couldNotStart
-        }
-
-        let audioFile = try AVAudioFile(forWriting: url, settings: preparedCapture.outputFormat.settings)
-
-        let session = LiveAudioRecordingSession(
-            preparedCapture: preparedCapture,
-            audioFile: audioFile,
-            converter: converter,
+        let session = try LiveAudioRecordingSession(
+            capture: microphoneCapture,
             url: url,
-            startedAt: Date(),
             fileManager: fileManager,
-            recordingMeter: recordingMeter
+            meter: recordingMeter,
+            denoiser: denoiser,
+            now: now, onFailure: onCaptureFailure
         )
         self.session = session
         recordingMeter.reset()
         do {
-            try preparedCapture.start(onBuffer: { [session] buffer in
-                session.processInputBuffer(buffer)
-            })
+            try microphoneCapture.start { [source = session.source] buffer in source.append(buffer) }
+            AppLogger.info(
+                String(
+                    format: "Dictation startup timings: queue=%.3fs, prepare=%.3fs, file=%.3fs, start=%.3fs", Double(prepareAt - requestedAt) / 1e9,
+                    Double(preparedAt - prepareAt) / 1e9, Double(session.createdAt - preparedAt) / 1e9, Double(DispatchTime.now().uptimeNanoseconds - session.createdAt) / 1e9))
+            return session
         } catch {
-            session.cancelAfterStartFailure()
-            self.session = nil
-            preparedCapture.stop()
-            self.preparedCapture = nil
-            recordingMeter.reset()
-            throw RecordingError.couldNotStart
+            cancelSession(session)
+            microphoneCapture.teardown()
+            throw error
         }
     }
 
-    private func stopRecordingOnWorker() throws -> RecordingResult? {
-        guard let session else { return nil }
-        self.session = nil
-        defer {
-            if shouldInvalidatePreparedCaptureAfterRecording {
-                preparedCapture?.teardown()
-                preparedCapture = nil
-                shouldInvalidatePreparedCaptureAfterRecording = false
-            }
-            recordingMeter.reset()
+    private func cancelSession(_ canceled: LiveAudioRecordingSession) {
+        guard session === canceled else { return }
+        session = nil
+        canceled.cancel()
+        if shouldInvalidatePreparedCaptureAfterRecording {
+            microphoneCapture.teardown()
+            shouldInvalidatePreparedCaptureAfterRecording = false
         }
-        return try session.stop()
-    }
-
-    private func makePreparedCapture() throws -> PreparedAudioCapture {
-        let capture = microphoneCapture
-        try capture.prepare()
-        let inputFormat = capture.inputFormat
-        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
-            throw RecordingError.couldNotStart
-        }
-
-        guard
-            let outputFormat = AVAudioFormat(
-                commonFormat: .pcmFormatFloat32,
-                sampleRate: 16_000,
-                channels: 1,
-                interleaved: false
-            ),
-            let captureFormat = ActiveChannelMonoMixer.makeFloatFormat(
-                sampleRate: 16_000,
-                channelCount: inputFormat.channelCount
-            )
-        else {
-            throw RecordingError.couldNotStart
-        }
-
-        return PreparedAudioCapture(
-            microphoneCapture: capture,
-            inputFormat: inputFormat,
-            captureFormat: captureFormat,
-            outputFormat: outputFormat,
-        )
+        recordingMeter.reset()
     }
 
     private func performOnWorker(_ operation: @escaping @Sendable () -> Void) async {
@@ -177,132 +156,75 @@ nonisolated final class LiveAudioRecordingClient: NSObject, AudioRecordingClient
     private func performOnWorker<T: Sendable>(_ operation: @escaping @Sendable () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
             workerQueue.async {
-                do {
-                    continuation.resume(returning: try operation())
-                } catch {
-                    continuation.resume(throwing: error)
-                }
+                do { continuation.resume(returning: try operation()) } catch { continuation.resume(throwing: error) }
             }
         }
     }
 }
 
-nonisolated private final class PreparedAudioCapture: @unchecked Sendable {
-    let microphoneCapture: CoreAudioMicrophoneCapturing
-    let inputFormat: AVAudioFormat
-    let captureFormat: AVAudioFormat
-    let outputFormat: AVAudioFormat
-
-    init(
-        microphoneCapture: CoreAudioMicrophoneCapturing,
-        inputFormat: AVAudioFormat,
-        captureFormat: AVAudioFormat,
-        outputFormat: AVAudioFormat
-    ) {
-        self.microphoneCapture = microphoneCapture
-        self.inputFormat = inputFormat
-        self.captureFormat = captureFormat
-        self.outputFormat = outputFormat
+nonisolated private final class DictationAudioFile: @unchecked Sendable {
+    var file: AVAudioFile?
+    init(url: URL) throws {
+        guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false) else { throw RecordingError.couldNotStart }
+        file = try AVAudioFile(forWriting: url, settings: format.settings)
     }
-
-    func prepare() throws {
-        try microphoneCapture.prepare()
-    }
-
-    func makeConverter() throws -> PCMStreamConverter {
-        try PCMStreamConverter(inputFormat: inputFormat, outputFormat: captureFormat)
-    }
-
-    func start(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
-        try microphoneCapture.start(onBuffer: onBuffer)
-    }
-
-    func stop() {
-        microphoneCapture.stop()
-    }
-
-    func teardown() {
-        microphoneCapture.teardown()
-    }
+    func append(_ buffer: AVAudioPCMBuffer) throws { try file?.write(from: buffer) }
 }
 
 nonisolated private final class LiveAudioRecordingSession: @unchecked Sendable {
-    private let preparedCapture: PreparedAudioCapture
-    private let audioFile: AVAudioFile
-    private let converter: PCMStreamConverter
+    let source: MicrophoneSourceSession
+    let createdAt: UInt64
+    private let capture: CoreAudioMicrophoneCapturing
+    private let audioFile: DictationAudioFile
     private let url: URL
     private let startedAt: Date
     private let fileManager: FileManager
-    private let recordingMeter: LiveRecordingMeter
-    private var recordingError: Error?
 
     init(
-        preparedCapture: PreparedAudioCapture,
-        audioFile: AVAudioFile,
-        converter: PCMStreamConverter,
-        url: URL,
-        startedAt: Date,
-        fileManager: FileManager,
-        recordingMeter: LiveRecordingMeter
-    ) {
-        self.preparedCapture = preparedCapture
-        self.audioFile = audioFile
-        self.converter = converter
+        capture: CoreAudioMicrophoneCapturing, url: URL, fileManager: FileManager, meter: LiveRecordingMeter, denoiser: (any MicrophoneDenoising)?,
+        now: @escaping @Sendable () -> TimeInterval, onFailure: @escaping @Sendable () -> Void
+    ) throws {
+        self.capture = capture
         self.url = url
-        self.startedAt = startedAt
         self.fileManager = fileManager
-        self.recordingMeter = recordingMeter
-    }
-
-    func processInputBuffer(_ buffer: AVAudioPCMBuffer) {
-        guard recordingError == nil else { return }
-
-        let captureBuffer: AVAudioPCMBuffer
+        self.startedAt = Date()
+        let file = try DictationAudioFile(url: url)
+        self.audioFile = file
         do {
-            captureBuffer = try converter.convert(buffer)
+            source = try MicrophoneSourceSession(
+                inputFormat: capture.inputFormat, denoiser: denoiser, meter: meter, onRaw: { buffer in try file.append(buffer) }, onFailure: onFailure, now: now)
         } catch {
-            recordingError = RecordingError.audioWriteFailed
-            return
+            file.file = nil
+            try? fileManager.removeItem(at: url)
+            throw error
         }
-
-        guard captureBuffer.frameLength > 0,
-            let outputBuffer = ActiveChannelMonoMixer.makeMonoBuffer(
-                from: captureBuffer,
-                outputFormat: preparedCapture.outputFormat
-            ),
-            outputBuffer.frameLength > 0
-        else {
-            return
-        }
-
-        recordingMeter.ingest(outputBuffer)
-
-        do {
-            try audioFile.write(from: outputBuffer)
-        } catch {
-            recordingError = error
-        }
+        createdAt = DispatchTime.now().uptimeNanoseconds
     }
 
     func stop() throws -> RecordingResult {
-        preparedCapture.stop()
-
-        recordingMeter.reset()
-
-        if recordingError != nil {
-            throw RecordingError.audioWriteFailed
+        let stoppingAt = DispatchTime.now().uptimeNanoseconds
+        capture.stop()
+        do {
+            let processed = try source.finish()
+            audioFile.file = nil
+            guard fileManager.fileExists(atPath: url.path) else { throw RecordingError.missingOutputFile }
+            AppLogger.info(
+                String(
+                    format: "Dictation finalization: duration=%.3fs, frames=%d, finalize=%.3fs", Double(source.writtenFrames) / 16_000, source.writtenFrames,
+                    Double(DispatchTime.now().uptimeNanoseconds - stoppingAt) / 1e9))
+            return RecordingResult(url: url, startedAt: startedAt, endedAt: Date(), writtenFrameCount: source.writtenFrames, processedSamples: processed)
+        } catch {
+            source.cancel()
+            audioFile.file = nil
+            try? fileManager.removeItem(at: url)
+            throw error
         }
-
-        guard fileManager.fileExists(atPath: url.path) else {
-            throw RecordingError.missingOutputFile
-        }
-
-        return RecordingResult(url: url, startedAt: startedAt, endedAt: Date())
     }
 
-    func cancelAfterStartFailure() {
-        preparedCapture.stop()
-        recordingError = nil
-        recordingMeter.reset()
+    func cancel() {
+        capture.stop()
+        source.cancel()
+        audioFile.file = nil
+        try? fileManager.removeItem(at: url)
     }
 }

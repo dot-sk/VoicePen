@@ -10,6 +10,11 @@ nonisolated protocol CoreAudioMicrophoneCapturing: AnyObject, Sendable {
     func start(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws
     func stop()
     func teardown()
+    func invalidatePreparedState()
+}
+
+extension CoreAudioMicrophoneCapturing {
+    nonisolated func invalidatePreparedState() { teardown() }
 }
 
 nonisolated enum CoreAudioMicrophoneCaptureError: LocalizedError, Equatable {
@@ -170,6 +175,13 @@ struct LiveCoreAudioMicrophoneAudioUnitManager: CoreAudioMicrophoneAudioUnitMana
     }
 }
 
+nonisolated struct MicrophoneCaptureDiagnostics: Sendable, Equatable {
+    var renderedFrames: UInt64 = 0
+    var missingFrames: UInt64 = 0
+    var buffersWithoutSampleTime: UInt64 = 0
+    var lastRenderStatus: OSStatus = noErr
+}
+
 nonisolated final class CoreAudioMicrophoneCapture: CoreAudioMicrophoneCapturing, @unchecked Sendable {
     private struct State {
         let inputFormat: AVAudioFormat
@@ -182,7 +194,12 @@ nonisolated final class CoreAudioMicrophoneCapture: CoreAudioMicrophoneCapturing
     private let inputDeviceResolver: AudioInputDeviceResolving
     private let componentFinder: CoreAudioMicrophoneComponentFinding
     private let audioUnitManager: CoreAudioMicrophoneAudioUnitManaging
+    private let lifecycleLock = NSRecursiveLock()
     private let lock = NSLock()
+    private var preparedDevice: AudioInputDevice?
+    private var preparedNativeFormat: AudioStreamBasicDescription?
+    private var diagnostics = MicrophoneCaptureDiagnostics()
+    private var nextSampleTime: Double?
     private var unit: AudioUnit?
     private var isPreparedValue = false
     private var isCapturing = false
@@ -219,39 +236,62 @@ nonisolated final class CoreAudioMicrophoneCapture: CoreAudioMicrophoneCapturing
         return isPreparedValue
     }
 
-    func prepare() throws {
+    var captureDiagnostics: MicrophoneCaptureDiagnostics {
         lock.lock()
         defer { lock.unlock() }
-        if isPreparedValue {
-            return
-        }
+        return diagnostics
+    }
 
-        let inputDeviceID = try resolveSelectedInputDeviceID()
+    func prepare() throws {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        lock.lock()
+        let capturing = isCapturing
+        lock.unlock()
+        guard !capturing else { return }
+
+        let device: AudioInputDevice
+        do {
+            device = try resolveSelectedInputDevice()
+            if let unit, let preparedDevice, preparedDevice.id == device.id,
+                preparedDevice.uid == device.uid,
+                let preparedNativeFormat,
+                preparedNativeFormat.matchesInput(try resolveInputFormat(on: unit))
+            {
+                return
+            }
+        } catch {
+            teardown()
+            throw error
+        }
+        teardown()
         guard let component = componentFinder.findHALOutputComponent() else {
             throw CoreAudioMicrophoneCaptureError.couldNotCreateComponent
         }
-
         let instance = audioUnitManager.makeInstance(component: component)
         guard instance.status == noErr, let unit = instance.unit else {
+            if let unit = instance.unit { audioUnitManager.dispose(unit: unit) }
+            AppLogger.error("Microphone create failed: OSStatus(\(instance.status))")
             throw CoreAudioMicrophoneCaptureError.componentInstance
         }
-
         do {
             try enableInput(on: unit)
             try disableOutput(on: unit)
-            try setCurrentInputDevice(unit: unit, inputDeviceID)
+            try setCurrentInputDevice(unit: unit, device.id)
             let defaultFormat = try resolveInputFormat(on: unit)
-            let inputFormat = try configureInputFormat(on: unit, defaultFormat: defaultFormat)
-
+            let format = try configureInputFormat(on: unit, defaultFormat: defaultFormat)
             let initialized = audioUnitManager.initialize(unit: unit)
             guard initialized == noErr else {
                 throw CoreAudioMicrophoneCaptureError.initializeFailed(initialized)
             }
-
+            lock.lock()
             self.unit = unit
-            self.inputFormat = inputFormat
-            self.state = nil
-            self.isPreparedValue = true
+            inputFormat = format
+            preparedDevice = device
+            preparedNativeFormat = defaultFormat
+            state = nil
+            isPreparedValue = true
+            lock.unlock()
         } catch {
             audioUnitManager.dispose(unit: unit)
             throw error
@@ -259,47 +299,51 @@ nonisolated final class CoreAudioMicrophoneCapture: CoreAudioMicrophoneCapturing
     }
 
     func start(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
         lock.lock()
-        defer { lock.unlock() }
-        guard isPreparedValue else {
+        guard isPreparedValue, let unit else {
+            lock.unlock()
             throw CoreAudioMicrophoneCaptureError.invalidInputFormat
         }
-        guard !isCapturing else { return }
-        guard let unit else {
-            throw CoreAudioMicrophoneCaptureError.componentInstance
+        guard !isCapturing else {
+            lock.unlock()
+            return
         }
-
         state = State(inputFormat: inputFormat, callback: onBuffer)
+        diagnostics = MicrophoneCaptureDiagnostics()
+        nextSampleTime = nil
+        isCapturing = true
+        lock.unlock()
 
         var callbackStruct = AURenderCallbackStruct(
             inputProc: Self.micRenderCallback,
             inputProcRefCon: Unmanaged.passUnretained(self).toOpaque()
         )
-        let callbackSize = UInt32(MemoryLayout<AURenderCallbackStruct>.size)
         let setCallbackStatus = audioUnitManager.setProperty(
             unit: unit,
             propertyID: kAudioOutputUnitProperty_SetInputCallback,
             scope: kAudioUnitScope_Global,
             element: 0,
             data: &callbackStruct,
-            dataSize: callbackSize
+            dataSize: UInt32(MemoryLayout<AURenderCallbackStruct>.size)
         )
         guard setCallbackStatus == noErr else {
-            state = nil
+            AppLogger.error("Microphone callback configuration failed: OSStatus(\(setCallbackStatus))")
+            teardown()
             throw CoreAudioMicrophoneCaptureError.failedToConfigureCallback
         }
-
         let startStatus = audioUnitManager.start(unit: unit)
         guard startStatus == noErr else {
-            clearCallback(on: unit)
-            state = nil
+            teardown()
+            AppLogger.error("Microphone start failed: OSStatus(\(startStatus))")
             throw CoreAudioMicrophoneCaptureError.startFailed(startStatus)
         }
-
-        isCapturing = true
     }
 
     func stop() {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
         lock.lock()
         guard isPreparedValue, isCapturing, let unit else {
             lock.unlock()
@@ -307,18 +351,33 @@ nonisolated final class CoreAudioMicrophoneCapture: CoreAudioMicrophoneCapturing
         }
         isCapturing = false
         lock.unlock()
-
         audioUnitManager.stop(unit: unit)
         clearCallback(on: unit)
         callbackSubmissionGroup.wait()
         drainCallbackQueue()
-
         lock.lock()
         state = nil
+        let snapshot = diagnostics
         lock.unlock()
+        AppLogger.info(
+            "Microphone capture: frames=\(snapshot.renderedFrames), missing-frames=\(snapshot.missingFrames), untimestamped-buffers=\(snapshot.buffersWithoutSampleTime), last-render-status=\(snapshot.lastRenderStatus)"
+        )
+    }
+
+    func invalidatePreparedState() {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        lock.lock()
+        let capturing = isCapturing
+        preparedDevice = nil
+        preparedNativeFormat = nil
+        lock.unlock()
+        if !capturing { teardown() }
     }
 
     func teardown() {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
         stop()
         lock.lock()
         let unitToDispose = unit
@@ -327,8 +386,9 @@ nonisolated final class CoreAudioMicrophoneCapture: CoreAudioMicrophoneCapturing
         isCapturing = false
         inputFormat = fallbackInputFormat
         state = nil
+        preparedDevice = nil
+        preparedNativeFormat = nil
         lock.unlock()
-
         if let unitToDispose {
             audioUnitManager.uninitialize(unit: unitToDispose)
             audioUnitManager.dispose(unit: unitToDispose)
@@ -353,7 +413,7 @@ nonisolated final class CoreAudioMicrophoneCapture: CoreAudioMicrophoneCapturing
         callbackQueue.sync {}
     }
 
-    private func resolveSelectedInputDeviceID() throws -> AudioDeviceID {
+    private func resolveSelectedInputDevice() throws -> AudioInputDevice {
         let device: AudioInputDevice
         do {
             device = try inputDeviceResolver.resolveSelectedInputDevice()
@@ -365,7 +425,7 @@ nonisolated final class CoreAudioMicrophoneCapture: CoreAudioMicrophoneCapturing
         guard device.id != kAudioObjectUnknown else {
             throw CoreAudioMicrophoneCaptureError.missingDefaultInputDevice
         }
-        return device.id
+        return device
     }
 
     private func resolveInputFormat(on unit: AudioUnit) throws -> AudioStreamBasicDescription {
@@ -380,6 +440,7 @@ nonisolated final class CoreAudioMicrophoneCapture: CoreAudioMicrophoneCapturing
             dataSize: &size
         )
         guard status == noErr else {
+            AppLogger.error("Microphone read input format failed: OSStatus(\(status))")
             throw CoreAudioMicrophoneCaptureError.invalidInputFormat
         }
         return asbd
@@ -391,9 +452,10 @@ nonisolated final class CoreAudioMicrophoneCapture: CoreAudioMicrophoneCapturing
             throw CoreAudioMicrophoneCaptureError.invalidInputFormat
         }
 
-        let bytesPerFrame = UInt32(MemoryLayout<Float32>.size) * format.mChannelsPerFrame
+        format.mChannelsPerFrame = 1
+        let bytesPerFrame = UInt32(MemoryLayout<Float32>.size)
         format.mFormatID = kAudioFormatLinearPCM
-        format.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked
+        format.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved
         format.mBitsPerChannel = 32
         format.mBytesPerPacket = bytesPerFrame
         format.mBytesPerFrame = bytesPerFrame
@@ -440,6 +502,7 @@ nonisolated final class CoreAudioMicrophoneCapture: CoreAudioMicrophoneCapturing
             dataSize: size
         )
         guard status == noErr else {
+            AppLogger.error("Microphone set input format failed: OSStatus(\(status))")
             throw CoreAudioMicrophoneCaptureError.failedToSetInputFormat
         }
     }
@@ -456,6 +519,7 @@ nonisolated final class CoreAudioMicrophoneCapture: CoreAudioMicrophoneCapturing
             dataSize: size
         )
         guard status == noErr else {
+            AppLogger.error("Microphone enable input failed: OSStatus(\(status))")
             throw CoreAudioMicrophoneCaptureError.failedToEnableInput
         }
     }
@@ -472,6 +536,7 @@ nonisolated final class CoreAudioMicrophoneCapture: CoreAudioMicrophoneCapturing
             dataSize: size
         )
         guard status == noErr else {
+            AppLogger.error("Microphone disable output failed: OSStatus(\(status))")
             throw CoreAudioMicrophoneCaptureError.failedToDisableOutput
         }
     }
@@ -488,6 +553,7 @@ nonisolated final class CoreAudioMicrophoneCapture: CoreAudioMicrophoneCapturing
             dataSize: size
         )
         guard status == noErr else {
+            AppLogger.error("Microphone select input device failed: OSStatus(\(status))")
             throw CoreAudioMicrophoneCaptureError.failedToSetCurrentDevice
         }
     }
@@ -525,9 +591,29 @@ nonisolated final class CoreAudioMicrophoneCapture: CoreAudioMicrophoneCapturing
             frameCount: frameCount,
             data: inputBuffer.mutableAudioBufferList
         )
-        guard renderStatus == noErr else {
-            return renderStatus
+        lock.lock()
+        if renderStatus == noErr {
+            diagnostics.renderedFrames += UInt64(frameCount)
+            if timeStamp.pointee.mFlags.contains(.sampleTimeValid) {
+                let sampleTime = timeStamp.pointee.mSampleTime
+                if sampleTime.isFinite {
+                    if let nextSampleTime, sampleTime > nextSampleTime {
+                        diagnostics.missingFrames += UInt64((sampleTime - nextSampleTime).rounded())
+                    }
+                    nextSampleTime = sampleTime + Double(frameCount)
+                } else {
+                    diagnostics.buffersWithoutSampleTime += 1
+                    nextSampleTime = nil
+                }
+            } else {
+                diagnostics.buffersWithoutSampleTime += 1
+                nextSampleTime = nil
+            }
+        } else {
+            diagnostics.lastRenderStatus = renderStatus
         }
+        lock.unlock()
+        guard renderStatus == noErr else { return renderStatus }
 
         callbackQueue.async { [callback = state.callback, inputBuffer] in
             callback(inputBuffer)
@@ -543,5 +629,14 @@ nonisolated final class CoreAudioMicrophoneCapture: CoreAudioMicrophoneCapturing
             timeStamp: inTimeStamp,
             frameCount: inNumberFrames
         )
+    }
+}
+
+private extension AudioStreamBasicDescription {
+    nonisolated func matchesInput(_ other: Self) -> Bool {
+        mSampleRate == other.mSampleRate && mFormatID == other.mFormatID
+            && mFormatFlags == other.mFormatFlags && mChannelsPerFrame == other.mChannelsPerFrame
+            && mBytesPerFrame == other.mBytesPerFrame && mBitsPerChannel == other.mBitsPerChannel
+            && mBytesPerPacket == other.mBytesPerPacket && mFramesPerPacket == other.mFramesPerPacket
     }
 }

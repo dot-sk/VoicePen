@@ -140,6 +140,7 @@ final class AppController: ObservableObject {
     private var audioInputDeviceObservation: AudioInputDeviceObservation?
     private var appActivationObserver: AnyCancellable?
     private var workspaceWakeObserver: AnyCancellable?
+    private weak var meetingMicrophoneCapture: CoreAudioMicrophoneCapture?
     private lazy var modelRuntimeStore: AppModelRuntimeStore = {
         AppModelRuntimeStore(environment: modelRuntimeStoreEnvironment)
     }()
@@ -590,11 +591,11 @@ final class AppController: ObservableObject {
         if microphoneDenoiser == nil {
             AppLogger.info("Microphone noise suppression is unavailable because the RNNoise model is missing.")
         }
+        let denoiserProvider: @MainActor () -> (any MicrophoneDenoising)? = { [weak settingsStore] in
+            settingsStore?.dictationDenoisingEnabled == true ? microphoneDenoiser : nil
+        }
         let dictationAudioPreprocessor = LiveAudioPreprocessingClient(
             outputDirectory: paths.tempAudioDirectory,
-            audioDenoiserProvider: { [weak settingsStore] in
-                settingsStore?.dictationDenoisingEnabled == true ? microphoneDenoiser : nil
-            },
             clarityProcessor: WhisperOptimalAudioProcessor()
         )
         let meetingAudioPreprocessor = LiveAudioPreprocessingClient(
@@ -633,6 +634,7 @@ final class AppController: ObservableObject {
         )
         let pipeline = DictationPipeline(
             recorder: recorder,
+            microphoneDenoiserProvider: denoiserProvider,
             audioPreprocessor: dictationAudioPreprocessor,
             transcriber: transcriber,
             dictionaryStore: dictionaryStore,
@@ -665,14 +667,14 @@ final class AppController: ObservableObject {
             selectedBackendProvider: { settingsStore.meetingDiarizationBackend },
             audioFileIO: meetingAudioFileIO
         )
+        let meetingCapture = CoreAudioMicrophoneCapture(inputDeviceResolver: audioInputSelectionCoordinator)
         let meetingPipeline = MeetingPipeline(
             recorder: CompositeMeetingRecordingClient(
                 microphoneSource: CoreAudioMicrophoneMeetingAudioSource(
                     tempDirectory: paths.tempAudioDirectory,
                     audioFileIO: meetingAudioFileIO,
-                    microphoneCapture: CoreAudioMicrophoneCapture(
-                        inputDeviceResolver: audioInputSelectionCoordinator
-                    )
+                    microphoneCapture: meetingCapture,
+                    denoiserProvider: denoiserProvider
                 ),
                 systemAudioSource: CoreAudioSystemOutputSource(
                     tempDirectory: paths.tempAudioDirectory,
@@ -685,12 +687,12 @@ final class AppController: ObservableObject {
                     audioFileIO: meetingAudioFileIO
                 )
             ),
+            microphoneDenoiserProvider: denoiserProvider,
             audioPreprocessor: meetingAudioPreprocessor,
             voiceLevelingProcessor: SystemVoiceLevelingProcessor(outputDirectory: paths.tempAudioDirectory),
             chunker: AVFoundationMeetingAudioChunker(
                 outputDirectory: paths.tempAudioDirectory,
-                audioFileIO: meetingAudioFileIO,
-                microphoneDenoiser: microphoneDenoiser
+                audioFileIO: meetingAudioFileIO
             ),
             savedAudioChunker: AVFoundationMeetingAudioChunker(
                 outputDirectory: paths.tempAudioDirectory,
@@ -753,6 +755,7 @@ final class AppController: ObservableObject {
             settingsStore: settingsStore,
             modelManifest: modelManifest
         )
+        controller.meetingMicrophoneCapture = meetingCapture
         overlay.onCancelTranscription = { [weak controller] in
             controller?.cancelTranscription()
         }
@@ -850,6 +853,7 @@ final class AppController: ObservableObject {
                 guard let controller = self else { return }
                 Task { @MainActor [controller] in
                     controller.scheduleLifecycleModelWarmupIfPossible()
+                    controller.meetingMicrophoneCapture?.invalidatePreparedState()
                     controller.invalidatePreparedRecordingAndPrepareIfPossible()
                 }
             }
@@ -1006,6 +1010,10 @@ final class AppController: ObservableObject {
         cancelModelWarmup()
         let startID = UUID()
         activeRecordingStartID = startID
+        pipeline.setCaptureFailureHandler { [weak self] in
+            guard let self, self.activeRecordingStartID == startID, self.dictationRuntimeState == .recording else { return }
+            self.stopRecordingAndProcess()
+        }
         pendingStopAfterRecordingStart = nil
         dictationRuntimeState = .starting
         errorMessage = nil
@@ -1017,7 +1025,6 @@ final class AppController: ObservableObject {
                 guard activeRecordingStartID == startID else { return }
                 dictationRuntimeState = .recording
                 recordingStartTask = nil
-                activeRecordingStartID = nil
 
                 if let releasedAt = pendingStopAfterRecordingStart {
                     pendingStopAfterRecordingStart = nil
@@ -1029,7 +1036,12 @@ final class AppController: ObservableObject {
                 activeRecordingStartID = nil
                 pendingStopAfterRecordingStart = nil
                 dictationRuntimeState = .idle
-                presentDictationErrorPreservingMeetingState(error)
+                if error is CancellationError {
+                    overlay.hide(after: 0)
+                    schedulePrepareRecordingIfPossible()
+                } else {
+                    presentDictationErrorPreservingMeetingState(error)
+                }
             }
         }
         recordingStartTask = task
@@ -1040,6 +1052,7 @@ final class AppController: ObservableObject {
     func stopRecordingAndProcess(releasedAt: ContinuousClock.Instant = .now) -> Task<Void, Never>? {
         if dictationRuntimeState == .starting, let recordingStartTask {
             pendingStopAfterRecordingStart = pendingStopAfterRecordingStart ?? releasedAt
+            recordingStartTask.cancel()
             return Task { @MainActor [weak self] in
                 await recordingStartTask.value
                 await self?.transcriptionTask?.value
@@ -1055,6 +1068,7 @@ final class AppController: ObservableObject {
             }
         }
 
+        activeRecordingStartID = nil
         return beginStopRecordingAndProcess(releasedAt: releasedAt)
     }
 
@@ -1932,7 +1946,7 @@ final class AppController: ObservableObject {
 
     private func presentDictationErrorPreservingMeetingState(_ error: Error) {
         let overlayMessage = (error as? TranscriptionError)?.shortMessage ?? error.localizedDescription
-        if isMeetingCaptureActive {
+        if isMeetingCaptureActive || error is RecordingError || error is CoreAudioMicrophoneCaptureError {
             errorMessage = error.localizedDescription
             overlay.show(.error(message: overlayMessage))
             overlay.hide(after: 2.0)
