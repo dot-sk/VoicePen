@@ -4,15 +4,17 @@
 
 VoicePen users who dictate technical or product work text need an easy way to improve their custom dictionary from real transcription history. The app should help package useful local context for external review without adding cloud integrations, local model analysis, or automatic dictionary mutation.
 
-## Requirements
-
-### Requirement: GPT-Assisted Dictionary Review
-
-VoicePen SHALL preserve the behavior contract for this capability.
+## Scope
 
 VoicePen records which transcription model produced each saved history entry for local app behavior. VoicePen then lets the user copy a ready-to-send dictionary review prompt containing a configurable bounded set of recent transcription history and current dictionary entries. The user can choose from prompt presets for different review goals. The prompt asks an external assistant to return CSV in VoicePen's existing dictionary import format. The user can then copy that CSV response or save it to a file, preview its impact on past transcriptions, and import it through the same dictionary import flow.
 
 VoicePen does not analyze suspicious words locally, call external AI services, auto-generate dictionary entries, or update the dictionary without an explicit user import action.
+
+## Requirements
+
+### Requirement: GPT-Assisted Dictionary Review
+
+VoicePen SHALL let users prepare a dictionary review prompt, preview CSV changes and explicitly import entries without sending data to an external assistant itself.
 
 #### Scenario: User requests a dictionary review prompt
 

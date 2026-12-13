@@ -8,9 +8,7 @@ Technical dictation often produces phonetically correct but textually wrong term
 
 ### Requirement: Custom Dictionary Normalization
 
-VoicePen SHALL preserve the behavior contract for this capability.
-
-Dictionary entries contain a canonical form and variants. VoicePen imports entries from CSV, stores them locally, builds glossary prompts for dictation and Meeting transcription, filters entries, and normalizes transcribed text with configured variants. CSV import requires every parsed entry to have a canonical form and at least one variant. It does not provide cloud dictionary sync, grammar rewriting, or semantic post-processing beyond configured term replacements.
+VoicePen SHALL import CSV dictionary entries, store them locally, filter them, build dictation and Meeting glossary prompts and normalize configured variants to their canonical form. Each parsed entry SHALL have a canonical form and at least one variant. This excludes cloud sync, grammar rewriting and semantic processing beyond configured replacements.
 
 #### Scenario: CSV input contains canonical,variants
 

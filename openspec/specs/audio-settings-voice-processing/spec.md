@@ -9,9 +9,7 @@ understand macOS audio routing or local transcription model behavior.
 
 ### Requirement: Audio Settings And Voice Processing
 
-VoicePen SHALL preserve the behavior contract for this capability.
-
-VoicePen provides audio controls in the Settings screen for dictation microphone boost, dictation background noise suppression, Meeting voice leveling, and saved recordings. Push-to-talk dictation and Meeting microphone capture run on low-level input-only AUHAL with idle preparation and must not change output playback volume, mute, or routing state. VoicePen applies bundled local RNNoise suppression to dictation microphone audio when background noise suppression is enabled while leaving Meeting system audio unchanged. VoicePen applies acoustic clarity shaping (80 Hz low-cut, gentle low-mid de-muffling, and loudness normalization) to dictation audio before transcription.
+VoicePen SHALL provide audio controls for dictation boost, noise suppression, Meeting leveling and saved recordings. Dictation and Meeting microphones SHALL use input-only AUHAL with idle preparation and preserve playback volume, mute and routing. VoicePen SHALL apply bundled local RNNoise when enabled, leave Meeting system audio unchanged and shape dictation clarity with an 80 Hz low-cut, gentle low-mid reduction and loudness normalization before transcription.
 
 #### Scenario: Shows settings
 

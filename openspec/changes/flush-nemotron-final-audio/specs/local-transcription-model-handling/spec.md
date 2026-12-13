@@ -2,7 +2,7 @@
 
 ### Requirement: Nemotron finalizes with silent trailing context
 
-Every Nemotron English transcription SHALL submit all original audio followed by 2.24 seconds of generated silence before final decoding. This SHALL apply to short and long recordings in every workflow using Nemotron, without a real-time wait. Synthetic context SHALL NOT modify source recordings, saved audio, recording duration or reported original input sample count. Other recognizers SHALL remain unchanged. Cancellation SHALL be checked before and after the added inference, and every completed, failed or canceled request SHALL leave the next request with a fresh session.
+Every Nemotron English workflow SHALL feed all original audio, then 2.24 seconds of synthetic silence before final decoding without waiting in real time. At any length, preserve source and saved recordings, duration and original sample count. Leave other recognizers unchanged. Check cancellation before and after added inference and provide a fresh session after success, failure or cancellation.
 
 #### Scenario: Short speech needs final context
 

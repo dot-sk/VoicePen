@@ -20,6 +20,9 @@ nonisolated final class PCMStreamConverter: @unchecked Sendable {
     private var inputFrameOffset: AVAudioFrameCount = 0
     private var scratchBuffer: AVAudioPCMBuffer?
     private var inputCopyFailed = false
+    private var isFinished = false
+    private var inputFrameCount: UInt64 = 0
+    private var outputFrameCount: UInt64 = 0
 
     init(inputFormat: AVAudioFormat, outputFormat: AVAudioFormat) throws {
         let converter = inputFormat.matches(outputFormat) ? nil : AVAudioConverter(from: inputFormat, to: outputFormat)
@@ -33,7 +36,10 @@ nonisolated final class PCMStreamConverter: @unchecked Sendable {
     }
 
     func convert(_ buffer: AVAudioPCMBuffer) throws -> AVAudioPCMBuffer {
+        guard !isFinished else { throw PCMStreamConverterError.conversionFailed }
         if buffer.format.matches(outputFormat), let copy = buffer.mutableCopy() {
+            inputFrameCount += UInt64(buffer.frameLength)
+            outputFrameCount += UInt64(copy.frameLength)
             return copy
         }
         guard let converter,
@@ -61,7 +67,64 @@ nonisolated final class PCMStreamConverter: @unchecked Sendable {
         else {
             throw PCMStreamConverterError.conversionFailed
         }
+        inputFrameCount += UInt64(inputFrameOffset)
+        outputFrameCount += UInt64(outputBuffer.frameLength)
         return outputBuffer
+    }
+
+    func finish() throws -> AVAudioPCMBuffer? {
+        guard !isFinished else { return nil }
+        isFinished = true
+        guard let converter else { return nil }
+        let expectedFrames = UInt64((Double(inputFrameCount) * outputFormat.sampleRate / inputFormat.sampleRate).rounded())
+        guard expectedFrames > outputFrameCount else { return nil }
+        let remainingFrames = expectedFrames - outputFrameCount
+
+        var buffers: [AVAudioPCMBuffer] = []
+        var frameCount: AVAudioFrameCount = 0
+        while true {
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: 4_096) else {
+                throw PCMStreamConverterError.conversionFailed
+            }
+            var error: NSError?
+            let status = converter.convert(to: buffer, error: &error) { _, inputStatus in
+                inputStatus.pointee = .endOfStream
+                return nil
+            }
+            guard error == nil, status != .error else {
+                throw PCMStreamConverterError.conversionFailed
+            }
+            buffer.frameLength = AVAudioFrameCount(min(UInt64(buffer.frameLength), remainingFrames - UInt64(frameCount)))
+            if buffer.frameLength > 0 {
+                buffers.append(buffer)
+                frameCount += buffer.frameLength
+            }
+            if status == .endOfStream || buffer.frameLength == 0 || UInt64(frameCount) == remainingFrames { break }
+        }
+        guard frameCount > 0 else { return nil }
+        guard let result = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: frameCount) else {
+            throw PCMStreamConverterError.conversionFailed
+        }
+        result.frameLength = frameCount
+        outputFrameCount += UInt64(frameCount)
+        let destination = UnsafeMutableAudioBufferListPointer(result.mutableAudioBufferList)
+        let bytesPerFrame = Int(outputFormat.streamDescription.pointee.mBytesPerFrame)
+        var offset = 0
+        for buffer in buffers {
+            let source = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
+            guard destination.count == source.count else {
+                throw PCMStreamConverterError.conversionFailed
+            }
+            let byteCount = Int(buffer.frameLength) * bytesPerFrame
+            for index in source.indices {
+                guard let sourceData = source[index].mData, let destinationData = destination[index].mData else {
+                    throw PCMStreamConverterError.conversionFailed
+                }
+                memcpy(destinationData.advanced(by: offset), sourceData, byteCount)
+            }
+            offset += byteCount
+        }
+        return result
     }
 
     private func outputFrameCapacity(for inputFrameCount: AVAudioFrameCount) -> AVAudioFrameCount {

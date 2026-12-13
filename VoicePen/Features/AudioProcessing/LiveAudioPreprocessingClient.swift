@@ -3,29 +3,22 @@ import Foundation
 
 final class LiveAudioPreprocessingClient: AudioPreprocessingClient {
     private let outputDirectory: URL
-    private let audioDenoiserProvider: (() -> AudioDenoising?)?
     private let clarityProcessor: WhisperOptimalAudioProcessor?
 
     init(
         outputDirectory: URL,
-        audioDenoiser: AudioDenoising? = nil,
-        audioDenoiserProvider: (() -> AudioDenoising?)? = nil,
         clarityProcessor: WhisperOptimalAudioProcessor? = nil
     ) {
         self.outputDirectory = outputDirectory
-        if let audioDenoiserProvider {
-            self.audioDenoiserProvider = audioDenoiserProvider
-        } else if let audioDenoiser {
-            self.audioDenoiserProvider = { audioDenoiser }
-        } else {
-            self.audioDenoiserProvider = nil
-        }
         self.clarityProcessor = clarityProcessor
     }
 
     func preprocess(audioURL: URL) async throws -> URL {
+        try await preprocess(audioURL: audioURL, processedSamples: nil)
+    }
+
+    func preprocess(audioURL: URL, processedSamples: [Float]?) async throws -> URL {
         let outputDirectory = outputDirectory
-        let audioDenoiser = audioDenoiserProvider?()
         let clarityProcessor = clarityProcessor
         return try await Task.detached(priority: .userInitiated) {
             try FileManager.default.createDirectory(
@@ -36,7 +29,7 @@ final class LiveAudioPreprocessingClient: AudioPreprocessingClient {
             return try preprocessAudio(
                 inputURL: audioURL,
                 outputDirectory: outputDirectory,
-                audioDenoiser: audioDenoiser,
+                processedSamples: processedSamples,
                 clarityProcessor: clarityProcessor
             )
         }.value
@@ -46,34 +39,17 @@ final class LiveAudioPreprocessingClient: AudioPreprocessingClient {
 nonisolated private func preprocessAudio(
     inputURL: URL,
     outputDirectory: URL,
-    audioDenoiser: AudioDenoising?,
+    processedSamples: [Float]?,
     clarityProcessor: WhisperOptimalAudioProcessor?
 ) throws -> URL {
     let totalStart = DispatchTime.now().uptimeNanoseconds
 
     let readStart = DispatchTime.now().uptimeNanoseconds
-    let input = try MonoPCM.read(from: inputURL)
+    let input = try processedSamples.map { MonoPCM(samples: $0, sampleRate: 16_000) } ?? MonoPCM.read(from: inputURL)
     let readDuration = elapsedTime(since: readStart)
 
-    let denoiseStart = DispatchTime.now().uptimeNanoseconds
     var samples = input.samples
-    var didDenoise = false
-
-    if let audioDenoiser {
-        do {
-            samples = try audioDenoiser.process(
-                samples: samples,
-                sampleRate: Int(input.sampleRate.rounded())
-            )
-            didDenoise = true
-        } catch {
-            AppLogger.info(
-                "Microphone noise suppression skipped: \(error.localizedDescription)"
-            )
-            samples = input.samples
-        }
-    }
-    let denoiseDuration = elapsedTime(since: denoiseStart)
+    let didDenoise = processedSamples != nil
 
     let clarityStart = DispatchTime.now().uptimeNanoseconds
     var didClarity = false
@@ -133,9 +109,8 @@ nonisolated private func preprocessAudio(
     AppLogger.info(
         String(
             format:
-                "Audio preprocessing timings: read=%.3fs, denoise=%.3fs, clarity=%.3fs, silence=%.3fs, write=%.3fs, total=%.3fs",
+                "Audio preprocessing timings: read=%.3fs, clarity=%.3fs, silence=%.3fs, write=%.3fs, total=%.3fs",
             readDuration,
-            denoiseDuration,
             clarityDuration,
             silenceDuration,
             writeDuration,

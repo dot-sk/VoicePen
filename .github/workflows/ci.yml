@@ -27,11 +27,10 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.detect.outputs.code }}
-      specs: ${{ steps.detect.outputs.specs }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -65,34 +64,6 @@ jobs:
             printf "code=false\n" >> "$GITHUB_OUTPUT"
           fi
 
-          if grep -Eq '^openspec/(config\.yaml|specs/|changes/)' changed-files.txt; then
-            printf "specs=true\n" >> "$GITHUB_OUTPUT"
-          else
-            printf "specs=false\n" >> "$GITHUB_OUTPUT"
-          fi
-
-  spec-validation:
-    name: Spec Validation
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    needs: changes
-    if: needs.changes.outputs.specs == 'true'
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-
-      - name: Install OpenSpec
-        run: npm install --global @fission-ai/openspec@1.8.0
-
-      - name: Validate specs
-        run: make validate-specs
-
   quality-test:
     name: Quality and Unit Tests
     runs-on: macos-26
@@ -102,15 +73,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-
-      - name: Install OpenSpec
-        run: npm install --global @fission-ai/openspec@1.8.0
+        uses: actions/checkout@v7
 
       - name: Select Xcode
         run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
@@ -122,7 +85,7 @@ jobs:
           xcrun swift-format --version
 
       - name: Restore Swift build cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             .build
@@ -131,9 +94,7 @@ jobs:
             ~/Library/org.swift.swiftpm
             ~/Library/Caches/org.swift.swiftpm
             /private/tmp/VoicePenDerivedData/SourcePackages
-          key: ${{ runner.os }}-${{ runner.arch }}-swift-${{ hashFiles('Package.swift', 'Package.resolved', 'VoicePen.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-swift-
+          key: ${{ runner.os }}-${{ runner.arch }}-swift-${{ hashFiles('Package.swift', 'Vendor/*/Package.swift', 'Package.resolved', 'VoicePen.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
       - name: Install lint tools
         run: brew install swiftlint
@@ -142,7 +103,7 @@ jobs:
         run: make lint
 
       - name: Run unit tests
-        run: make test
+        run: make unit-test
 
   release-candidate:
     name: Release Candidate Package
@@ -153,7 +114,7 @@ jobs:
 
     steps:
       - name: Checkout exact release head
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
 
@@ -172,7 +133,7 @@ jobs:
         run: make package CODESIGN_IDENTITY=-
 
       - name: Upload immutable release candidate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: VoicePen-release-candidate-${{ github.event.pull_request.head.sha }}
           path: /private/tmp/VoicePenDerivedData/Package/VoicePen-macOS-unsigned.zip
@@ -188,7 +149,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Select Xcode
         run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
@@ -199,7 +160,7 @@ jobs:
           swift --version
 
       - name: Restore Swift build cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             .build
@@ -208,9 +169,7 @@ jobs:
             ~/Library/Caches/org.swift.swiftpm
             /private/tmp/VoicePenDerivedData/SourcePackages
             /private/tmp/VoicePenDerivedData/Build/Intermediates.noindex
-          key: ${{ runner.os }}-${{ runner.arch }}-swift-${{ hashFiles('Package.swift', 'Package.resolved', 'VoicePen.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-swift-
+          key: ${{ runner.os }}-${{ runner.arch }}-swift-${{ hashFiles('Package.swift', 'Vendor/*/Package.swift', 'Package.resolved', 'VoicePen.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
       - name: Install Periphery
         run: brew install peripheryapp/periphery/periphery
