@@ -1,0 +1,40 @@
+{
+  "accepted": true,
+  "modelSHA256": "90d8c89714cd31efc88be62a40c6b2bea57e0cc2063af1ffe2c28f1a228ca110",
+  "runtimeSHA256": "fc2edcbae43fb115f46022cdc4afa577aedca262da341ffc5596cf63b21d0da9",
+  "nativePackageManifestSHA256": "aa84e520cacc6eabe13d6e298a4f3471e9bb2e37b4d6715867e4a31a1e96779d",
+  "environment": "M1 Max / macOS 27.2.1 / hosted Release Metal",
+  "fixtures": "Docs/evaluate-nemotron-ggml.md",
+  "libriSpeechEdits": 50,
+  "referenceWords": 1150,
+  "baselineEdits": 57,
+  "commandsCorrect": [
+    92,
+    152,
+    242
+  ],
+  "commandsTotal": [
+    96,
+    160,
+    251
+  ],
+  "baselineCorrect": [
+    92,
+    150,
+    241
+  ],
+  "negativeTexts": 0,
+  "negativeCount": 441,
+  "baselineReloadMedianMS": 22258,
+  "loadMS": [
+    447.91,
+    448.89,
+    435.74,
+    435.76
+  ],
+  "firstMS": 76.82,
+  "warmP50P95MS": [
+    63.22,
+    118.76
+  ]
+}

@@ -58,50 +58,69 @@ extension WhisperCppTranscriptionClient: WhisperCppTranscribing {}
 
 @MainActor
 final class RoutingTranscriptionClient: TranscriptionClient, ModelWarmupClient {
+    private let automaticRouting: AutomaticDictationRouting?
     private let modelProvider: () -> ModelManifestModel
     private let decodingProfileProvider: () -> LocalDecodingProfile
     private let whisperCppClient: WhisperCppTranscribing
-    private let gigaAMClient: WhisperCppTranscribing?
-    private let nemotronClient: WhisperCppTranscribing?
+    private let nativeClient: WhisperCppTranscribing?
 
     init(
         modelProvider: @escaping () -> ModelManifestModel,
         decodingProfileProvider: @escaping () -> LocalDecodingProfile = { .standard },
         whisperCppClient: WhisperCppTranscribing,
-        gigaAMClient: WhisperCppTranscribing? = nil,
-        nemotronClient: WhisperCppTranscribing? = nil
+        nativeClient: WhisperCppTranscribing? = nil,
+        automaticRouting: AutomaticDictationRouting? = nil
     ) {
+        self.automaticRouting = automaticRouting
         self.modelProvider = modelProvider
         self.decodingProfileProvider = decodingProfileProvider
         self.whisperCppClient = whisperCppClient
-        self.gigaAMClient = gigaAMClient
-        self.nemotronClient = nemotronClient
+        self.nativeClient = nativeClient
+    }
+
+    @MainActor private func selection() -> (ModelManifestModel, LocalDecodingProfile) {
+        (modelProvider(), decodingProfileProvider())
     }
 
     func prepareTranscription() async throws -> PreparedTranscription {
-        let (model, savedProfile) = await MainActor.run {
-            (modelProvider(), decodingProfileProvider())
+        let (model, profile) = await MainActor.run { selection() }
+        return try await prepare(model: model, savedProfile: profile, route: nil)
+    }
+
+    func prepareDictation(audioURL: URL) async throws -> PreparedTranscription {
+        let (fallback, profile) = await MainActor.run { selection() }
+        let route = try await automaticRouting?.route(audioURL: audioURL, fallback: fallback)
+        let model = route?.model ?? fallback
+        if route != nil {
+            await releaseInactiveResources(selectedModelID: model.id)
+            try Task.checkCancellation()
         }
+        return try await prepare(model: model, savedProfile: profile, route: route)
+    }
+
+    private func prepare(
+        model: ModelManifestModel, savedProfile: LocalDecodingProfile, route: AutomaticDictationRouting.Route?
+    ) async throws -> PreparedTranscription {
         let capabilities = RecognitionCapabilities(model: model)
         let decodingProfile = capabilities.effectiveProfile(savedProfile)
-        let modelMetadata = VoiceTranscriptionModelMetadata(model: model)
+        let language = route.map { $0.detectedLanguage ?? "auto" }
+        var modelMetadata = VoiceTranscriptionModelMetadata(model: model)
+        modelMetadata.detectedLanguage = route?.detectedLanguage
+        modelMetadata.recognitionLanguage = language.map(capabilities.effectiveLanguage)
 
         let backend: WhisperCppTranscribing
         switch model.backendKind {
         case .whisperCpp: backend = whisperCppClient
-        case .gigaAM:
-            guard let gigaAMClient else { throw TranscriptionError.unsupportedModel(model.id) }
-            backend = gigaAMClient
-        case .nemotron:
-            guard let nemotronClient else { throw TranscriptionError.unsupportedModel(model.id) }
-            backend = nemotronClient
+        case .gigaAM, .nemotron:
+            guard let nativeClient else { throw TranscriptionError.unsupportedModel(model.id) }
+            backend = nativeClient
         case .unsupported: throw TranscriptionError.unsupportedModel(model.id)
         }
         let prepared = try await backend.prepareTranscription(
             model: model,
             decodingProfile: decodingProfile
         )
-        return PreparedTranscription(capabilities: capabilities) { request in
+        return PreparedTranscription(capabilities: capabilities, dictationLanguage: language) { request in
             let result = try await prepared.transcribe(request)
             return TranscriptionClientResult(
                 text: result.text,
@@ -120,14 +139,12 @@ final class RoutingTranscriptionClient: TranscriptionClient, ModelWarmupClient {
 
     func releaseInactiveResources(selectedModelID: String?) async {
         await whisperCppClient.releaseResources(except: selectedModelID)
-        await gigaAMClient?.releaseResources(except: selectedModelID)
-        await nemotronClient?.releaseResources(except: selectedModelID)
+        await nativeClient?.releaseResources(except: selectedModelID)
     }
 
     func releaseResourcesForDeletion(modelID: String) async -> Bool {
         guard await whisperCppClient.releaseResourcesForDeletion(modelID: modelID) else { return false }
-        guard await gigaAMClient?.releaseResourcesForDeletion(modelID: modelID) ?? true else { return false }
-        return await nemotronClient?.releaseResourcesForDeletion(modelID: modelID) ?? true
+        return await nativeClient?.releaseResourcesForDeletion(modelID: modelID) ?? true
     }
 
     func warmUp(model: ModelManifestModel, language: String) async throws {
@@ -138,12 +155,10 @@ final class RoutingTranscriptionClient: TranscriptionClient, ModelWarmupClient {
                 language: language,
                 decodingProfile: .standard
             )
-        case .gigaAM:
-            guard let gigaAMClient else { throw TranscriptionError.unsupportedModel(model.id) }
-            try await gigaAMClient.warmUp(model: model, language: "auto", decodingProfile: .standard)
-        case .nemotron:
-            guard let nemotronClient else { throw TranscriptionError.unsupportedModel(model.id) }
-            try await nemotronClient.warmUp(model: model, language: "en", decodingProfile: .standard)
+        case .gigaAM, .nemotron:
+            guard let nativeClient else { throw TranscriptionError.unsupportedModel(model.id) }
+            let effectiveLanguage = RecognitionCapabilities(model: model).effectiveLanguage(language)
+            try await nativeClient.warmUp(model: model, language: effectiveLanguage, decodingProfile: .standard)
         case .unsupported:
             throw TranscriptionError.unsupportedModel(model.id)
         }

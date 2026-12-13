@@ -5,6 +5,12 @@ gigaam="${1:?Usage: run-gigaam-coexistence.sh GIGAAM_GGUF WHISPER_BIN MONO_16K_F
 whisper="${2:?WHISPER_BIN required}"
 pcm="${3:?MONO_16K_FLOAT32_PCM required}"
 output="${4:?OUTPUT_DIR required}"
+extra=()
+if [[ -n "${5:-}" ]]; then
+  nemotron="$(cd "$(dirname "$5")" && pwd)/$(basename "$5")"
+  [[ "$(shasum -a 256 "$nemotron" | awk '{print $1}')" == "90d8c89714cd31efc88be62a40c6b2bea57e0cc2063af1ffe2c28f1a228ca110" ]] || exit 65
+  extra=("$nemotron")
+fi
 gigaam="$(cd "$(dirname "$gigaam")" && pwd)/$(basename "$gigaam")"
 whisper="$(cd "$(dirname "$whisper")" && pwd)/$(basename "$whisper")"
 pcm="$(cd "$(dirname "$pcm")" && pwd)/$(basename "$pcm")"
@@ -34,7 +40,7 @@ xcrun clang -arch arm64 -mmacosx-version-min=15.0 -O2 \
 (
   cd "$output"
   env -u DYLD_LIBRARY_PATH -u GGML_METAL_PATH_RESOURCES -u GGML_METAL_PATH_SOURCE PATH=/usr/bin:/bin \
-    /usr/bin/perl -e 'alarm 120; exec @ARGV' "$output/coexistence" "$gigaam" "$whisper" "$pcm"
+    /usr/bin/perl -e 'alarm 120; exec @ARGV' "$output/coexistence" "$gigaam" "$whisper" "$pcm" "${extra[@]}"
 ) > "$output/run.log" 2>&1
 if rg 'Class .* is implemented in both' "$output/run.log"; then
   printf 'Duplicate Objective-C runtime class\n' >&2

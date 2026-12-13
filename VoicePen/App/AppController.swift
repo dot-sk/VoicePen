@@ -107,7 +107,7 @@ final class AppController: ObservableObject {
     private let transcriptionCancellationKeyMonitor: TranscriptionCancellationKeyMonitor
     private let modelDownloader: ModelDownloadClient
     private let modelWarmupClient: ModelWarmupClient?
-    private let gigaAMDiagnosticsStore: GigaAMDiagnosticsStore?
+    private let gigaAMDiagnosticsStore: NativeTranscriptionDiagnosticsStore?
     private let meetingDiarizationModelManager: MeetingDiarizationModelManaging?
     private let launchAtLogin: LaunchAtLoginClient
     private let userPrompts: UserPromptPresenter
@@ -130,6 +130,7 @@ final class AppController: ObservableObject {
 
     private var didStart = false
     private var transcriptionTask: Task<Void, Never>?
+    private var isShowingMissingModelPrompt = false
     private var recordingStartTask: Task<Void, Never>?
     private var activeRecordingStartID: UUID?
     private var pendingStopAfterRecordingStart: ContinuousClock.Instant?
@@ -315,7 +316,13 @@ final class AppController: ObservableObject {
             "Effective decoding: \(recognitionCapabilities.effectiveDecoding(settingsStore.localDecodingProfile))"
         ]
         if selectedModel.backendKind == .nemotron {
-            lines.append("Runtime package: \(selectedModel.runtimePackageID ?? "unknown")")
+            lines += [
+                "Runtime package: \(selectedModel.runtimePackageID ?? "unknown")", "Required stages: host frontend, Metal encoder, host RNN-T",
+                "Recognition: complete offline English input"
+            ]
+            if let actual = gigaAMDiagnosticsStore?.snapshot(modelID: selectedModel.id) {
+                lines += ["Actual native backend: \(actual.nativeBackend)", "Input samples: \(actual.inputSampleCount)"]
+            }
         }
         if selectedModel.backendKind == .gigaAM {
             lines += [
@@ -399,7 +406,7 @@ final class AppController: ObservableObject {
         transcriptionCancellationKeyMonitor: TranscriptionCancellationKeyMonitor,
         modelDownloader: ModelDownloadClient,
         modelWarmupClient: ModelWarmupClient? = nil,
-        gigaAMDiagnosticsStore: GigaAMDiagnosticsStore? = nil,
+        gigaAMDiagnosticsStore: NativeTranscriptionDiagnosticsStore? = nil,
         meetingDiarizationModelManager: MeetingDiarizationModelManaging? = nil,
         launchAtLogin: LaunchAtLoginClient? = nil,
         userPrompts: UserPromptPresenter,
@@ -597,9 +604,11 @@ final class AppController: ObservableObject {
         let denoiserProvider: @MainActor () -> (any MicrophoneDenoising)? = { [weak settingsStore] in
             settingsStore?.dictationDenoisingEnabled == true ? microphoneDenoiser : nil
         }
+        let speechDetector = SileroSpeechDetector()
         let dictationAudioPreprocessor = LiveAudioPreprocessingClient(
             outputDirectory: paths.tempAudioDirectory,
-            clarityProcessor: WhisperOptimalAudioProcessor()
+            clarityProcessor: WhisperOptimalAudioProcessor(),
+            detectSpeech: { speechDetector.containsSpeech($0) }
         )
         let meetingAudioPreprocessor = LiveAudioPreprocessingClient(
             outputDirectory: paths.tempAudioDirectory
@@ -620,11 +629,22 @@ final class AppController: ObservableObject {
             }
         }
         let whisperCppTranscriber = WhisperCppTranscriptionClient(paths: paths)
-        let gigaAMDiagnosticsStore = GigaAMDiagnosticsStore()
-        let gigaAMTranscriber = GigaAMTranscriptionClient(paths: paths, diagnosticsStore: gigaAMDiagnosticsStore)
+        let gigaAMDiagnosticsStore = NativeTranscriptionDiagnosticsStore()
+        let nativeTranscriber = TranscribeTranscriptionClient(
+            paths: paths, diagnosticsStore: gigaAMDiagnosticsStore, detectConfidentSpeech: { speechDetector.containsConfidentSpeech($0) })
         let inserter = PasteboardTextInsertionClient(restoreDelay: VoicePenConfig.clipboardRestoreDelay)
         let userConfigStore = userConfigStore ?? UserConfigStore()
         let userPrompts = NSAlertUserPromptPresenter()
+        var automaticRouting: AutomaticDictationRouting?
+        #if DEBUG
+            if let directory = ProcessInfo.processInfo.environment["VOICEPEN_TINYLID_DIRECTORY"], directory.hasPrefix("/") {
+                let detector = LocalTinyLID(directory: URL(fileURLWithPath: directory))
+                automaticRouting = AutomaticDictationRouting(
+                    selection: { settingsStore.recognitionSelection },
+                    installed: { modelManifest.compatibleModels.filter { $0.isInstalled(paths: paths) } },
+                    detect: { try await detector.detect($0) })
+            }
+        #endif
         let transcriber = RoutingTranscriptionClient(
             modelProvider: {
                 modelManifest.compatibleModels.first { $0.id == settingsStore.selectedModelId }
@@ -632,8 +652,8 @@ final class AppController: ObservableObject {
             },
             decodingProfileProvider: { settingsStore.localDecodingProfile },
             whisperCppClient: whisperCppTranscriber,
-            gigaAMClient: gigaAMTranscriber,
-            nemotronClient: NemotronTranscriptionClient(paths: paths)
+            nativeClient: nativeTranscriber,
+            automaticRouting: automaticRouting
         )
         let pipeline = DictationPipeline(
             recorder: recorder,
@@ -741,8 +761,7 @@ final class AppController: ObservableObject {
                         ModelDownloadProxyConfiguration.fromEnvironment()
                     }
                 ),
-                gigaAMDownloader: GigaAMModelDownloadClient(paths: paths),
-                nemotronDownloader: NemotronModelDownloadClient(paths: paths)
+                nativeDownloader: TranscribeModelDownloadClient(paths: paths)
             ),
             modelWarmupClient: transcriber,
             gigaAMDiagnosticsStore: gigaAMDiagnosticsStore,
@@ -1029,6 +1048,9 @@ final class AppController: ObservableObject {
 
     @discardableResult
     func startRecording() -> Task<Void, Never>? {
+        if appState == .missingModel {
+            return promptForMissingDictationModel()
+        }
         guard canStartDictation else { return nil }
 
         cancelModelWarmup()
@@ -1363,33 +1385,25 @@ final class AppController: ObservableObject {
         insertText(latestTranscriptionText)
     }
 
-    @discardableResult
-    func confirmAndDownloadModel() -> Task<Void, Never>? {
-        guard !isDownloadingModel else { return nil }
+    private func promptForMissingDictationModel() -> Task<Void, Never>? {
+        guard dictationRuntimeState == .idle, !isDownloadingModel, !isShowingMissingModelPrompt else { return nil }
 
-        if isModelInstalled {
-            overlay.show(.done(message: "Model ready"))
-            overlay.hide(after: 1.0)
-            return nil
-        }
-
+        isShowingMissingModelPrompt = true
+        defer { isShowingMissingModelPrompt = false }
+        let model = selectedModel
         let response = userPrompts.showAlert(
-            messageText: "Download transcription model?",
+            messageText: "Download a model to start dictating",
             informativeText: """
-                VoicePen will download the local transcription model:
+                Recording didn’t start because \(model.displayName) isn’t installed.
 
-                \(selectedModel.displayName)
-                \(selectedModel.id)
-
-                The model is stored in:
-                \(userModelDirectory.path)
+                Download it now, then hold your dictation shortcut again when the download finishes.
                 """,
             style: .informational,
             buttons: ["Download", "Cancel"],
-            activateBeforeShowing: false
+            activateBeforeShowing: true
         )
 
-        guard response == .alertFirstButtonReturn else { return nil }
+        guard response == .alertFirstButtonReturn, appState == .missingModel, selectedModel.id == model.id else { return nil }
         return downloadModel()
     }
 

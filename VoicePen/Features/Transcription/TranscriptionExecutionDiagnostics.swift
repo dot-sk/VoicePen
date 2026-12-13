@@ -11,7 +11,7 @@ nonisolated struct TranscriptionExecutionDiagnostics: Codable, Equatable, Sendab
     var inferenceMilliseconds: Double?
 }
 
-nonisolated final class GigaAMDiagnosticsStore: @unchecked Sendable {
+nonisolated final class NativeTranscriptionDiagnosticsStore: @unchecked Sendable {
     private let lock = NSLock()
     private var latest: (modelID: String, diagnostics: TranscriptionExecutionDiagnostics)?
 

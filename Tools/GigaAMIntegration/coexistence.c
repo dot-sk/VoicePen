@@ -37,7 +37,7 @@ static bool tokens_are_valid(struct transcribe_session * session, int sample_cou
     return has_scored_token;
 }
 
-static int pair(const char * giga_path, const char * whisper_path, const float * samples, int count, int giga_first, char ** giga_text, char ** other_text) {
+static int pair(const char * variant, const char * giga_path, const char * whisper_path, const float * samples, int count, int giga_first, char ** giga_text, char ** other_text) {
     struct transcribe_model * model = NULL;
     struct transcribe_session * session = NULL;
     struct whisper_context * whisper = NULL;
@@ -57,7 +57,7 @@ static int pair(const char * giga_path, const char * whisper_path, const float *
         if (transcribe_model_load_file(giga_path, &load, &model) != TRANSCRIBE_OK) goto cleanup;
     }
     if (!whisper || !model || strncmp(transcribe_model_backend(model), "MTL", 3) ||
-        strcmp(transcribe_model_variant_string(model), "gigaam-v4-e2e-rnnt")) goto cleanup;
+        strcmp(transcribe_model_variant_string(model), variant)) goto cleanup;
     Class resource_class = objc_getClass("GGMLMetalClass");
     const char * resource_image = resource_class ? class_getImageName(resource_class) : NULL;
     if (resource_class && (!resource_image || !strstr(resource_image, "whisper.framework/"))) goto cleanup;
@@ -69,9 +69,10 @@ static int pair(const char * giga_path, const char * whisper_path, const float *
     struct transcribe_run_params run;
     transcribe_run_params_init(&run);
     stage = "timestamped recognition";
-    run.timestamps = TRANSCRIBE_TIMESTAMPS_TOKEN;
+    bool is_gigaam = !strcmp(variant, "gigaam-v4-e2e-rnnt");
+    run.timestamps = is_gigaam ? TRANSCRIBE_TIMESTAMPS_TOKEN : TRANSCRIBE_TIMESTAMPS_NONE;
     if (transcribe_run(session, samples, count, &run) != TRANSCRIBE_OK ||
-        !tokens_are_valid(session, count, true)) goto cleanup;
+        (is_gigaam && !tokens_are_valid(session, count, true))) goto cleanup;
     *giga_text = strdup(transcribe_full_text(session));
     if (!*giga_text || !**giga_text) goto cleanup;
     stage = "invalid input and unsupported translation";
@@ -87,7 +88,7 @@ static int pair(const char * giga_path, const char * whisper_path, const float *
     transcribe_set_abort_callback(session, NULL, NULL);
     if (transcribe_run(session, samples, count, &run) != TRANSCRIBE_OK ||
         strcmp(*giga_text, transcribe_full_text(session)) ||
-        !tokens_are_valid(session, count, false)) goto cleanup;
+        (is_gigaam && !tokens_are_valid(session, count, false))) goto cleanup;
     stage = "silence after speech";
     float silence[16000] = {0};
     if (transcribe_run(session, silence, 16000, &run) != TRANSCRIBE_OK ||
@@ -114,7 +115,7 @@ cleanup:
 }
 
 int main(int argc, char ** argv) {
-    if (argc != 4) return 64;
+    if (argc != 4 && argc != 5) return 64;
     if (strcmp(transcribe_version(), "0.5.2") ||
         strcmp(transcribe_version_commit(), "1690f288+voicepen-gigaam-v4-1")) return 66;
     FILE * input = fopen(argv[3], "rb");
@@ -128,9 +129,31 @@ int main(int argc, char ** argv) {
     for (int i = 0; i < count; ++i) if (!isfinite(samples[i])) return 65;
     char * giga[2] = {NULL, NULL};
     char * whisper[2] = {NULL, NULL};
-    int result = pair(argv[1], argv[2], samples, count, 1, &giga[0], &whisper[0]);
-    if (!result) result = pair(argv[1], argv[2], samples, count, 0, &giga[1], &whisper[1]);
+    int result = pair("gigaam-v4-e2e-rnnt", argv[1], argv[2], samples, count, 1, &giga[0], &whisper[0]);
+    if (!result) result = pair("gigaam-v4-e2e-rnnt", argv[1], argv[2], samples, count, 0, &giga[1], &whisper[1]);
     if (!result && (strcmp(giga[0], giga[1]) || strcmp(whisper[0], whisper[1]))) result = 2;
+    if (!result && argc == 5) {
+        char * baseline = NULL;
+        for (int repeat = 0; repeat < 2 && !result; ++repeat) {
+            for (int order = 0; order < 2 && !result; ++order) {
+                char * english = NULL;
+                char * other = NULL;
+                result = pair("nemotron-speech-streaming-en-0.6b", argv[4], argv[2], samples, count, order, &english, &other);
+                if (!result && (strcmp(other, whisper[0]) || (baseline && strcmp(english, baseline)))) result = 3;
+                if (!result && !baseline) baseline = strdup(english);
+                free(english);
+                free(other);
+                char * bilingual = NULL;
+                other = NULL;
+                if (!result) result = pair("gigaam-v4-e2e-rnnt", argv[1], argv[2], samples, count, order, &bilingual, &other);
+                if (!result && (strcmp(bilingual, giga[0]) || strcmp(other, whisper[0]))) result = 4;
+                free(bilingual);
+                free(other);
+            }
+        }
+        free(baseline);
+    }
+    if (!result && argc == 5) printf("{\"native_profiles\":2,\"alternating_cycles\":2,\"nemotron_equal\":true,\"whisper_equal\":true}\n");
     if (!result) printf("{\"orders\":2,\"gigaam_equal\":true,\"whisper_equal\":true,\"gigaam_cancel_reuse\":true,\"v4_token_timestamps\":true,\"v4_token_probabilities\":true,\"v4_silence_and_invalid_input\":true,\"resource_classes_isolated\":true,\"ggml_resource_class_present\":%s,\"input_samples\":%d}\n", objc_getClass("GGMLMetalClass") ? "true" : "false", count);
     for (int i = 0; i < 2; ++i) { free(giga[i]); free(whisper[i]); }
     free(samples);

@@ -22,10 +22,8 @@ nonisolated struct ModelAccelerationStatus: Equatable {
         guard installationIsCompatible else { return "Incompatible installation" }
         guard isModelReady else { return "Model missing" }
         switch backendKind {
-        case .gigaAM:
+        case .gigaAM, .nemotron:
             return "Metal required"
-        case .nemotron:
-            return "Core ML (CPU + Neural Engine policy)"
         case .whisperCpp:
             return actualWhisperAcceleration.map { "Encoder: \($0.encoder), decoder: \($0.decoder), \($0.device)" } ?? "Metal required"
         case .unsupported:
@@ -34,16 +32,7 @@ nonisolated struct ModelAccelerationStatus: Equatable {
     }
 
     static func inspect(model: ModelManifestModel, paths: AppPaths, fileManager: FileManager = .default) -> ModelAccelerationStatus {
-        if model.backendKind == .nemotron {
-            let present = model.isInstalled(paths: paths)
-            return ModelAccelerationStatus(
-                model: ModelArtifactStatus(id: model.id, displayName: "Core ML model", expectedURL: paths.userModelDirectory(for: model.id), isPresent: present),
-                companionArtifacts: [],
-                backendKind: .nemotron,
-                installationIsCompatible: present || !FileManager.default.fileExists(atPath: paths.userModelCompletionMarker(for: model.id).path)
-            )
-        }
-        guard model.backendKind == .whisperCpp || model.backendKind == .gigaAM else {
+        guard model.backendKind != .unsupported else {
             let modelDirectory = paths.existingModelDirectory(for: model.id)
             let expectedModelDirectory = modelDirectory ?? paths.userModelDirectory(for: model.id)
             let isPresent = modelDirectory.map { ModelArtifactPresence.exists(at: $0, fileManager: fileManager) } ?? false
@@ -64,9 +53,9 @@ nonisolated struct ModelAccelerationStatus: Equatable {
 
         let modelStatus = ModelArtifactStatus(
             id: "model",
-            displayName: model.backendKind == .gigaAM ? "GGUF model" : "GGML model",
+            displayName: model.backendKind != .whisperCpp ? "GGUF model" : "GGML model",
             expectedURL: expectedModelURL,
-            isPresent: model.backendKind == .gigaAM ? model.isInstalled(paths: paths) : modelURL.map { ModelArtifactPresence.exists(at: $0, fileManager: fileManager) } ?? false
+            isPresent: model.backendKind != .whisperCpp ? model.isInstalled(paths: paths) : modelURL.map { ModelArtifactPresence.exists(at: $0, fileManager: fileManager) } ?? false
         )
 
         let companionStatuses = model.requiredCompanionArtifacts.map { artifact in
@@ -84,7 +73,7 @@ nonisolated struct ModelAccelerationStatus: Equatable {
             model: modelStatus,
             companionArtifacts: companionStatuses,
             backendKind: model.backendKind,
-            installationIsCompatible: model.backendKind != .gigaAM || modelURL == nil || model.isInstalled(paths: paths),
+            installationIsCompatible: model.backendKind == .whisperCpp || modelURL == nil || model.isInstalled(paths: paths),
             actualWhisperAcceleration: model.backendKind == .whisperCpp
                 ? modelURL.flatMap { WhisperMetalDiagnosticsStore.shared.snapshot(path: $0.resolvingSymlinksInPath().path) } : nil
         )

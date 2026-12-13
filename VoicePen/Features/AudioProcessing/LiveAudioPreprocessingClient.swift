@@ -2,13 +2,16 @@ import AVFoundation
 import Foundation
 
 final class LiveAudioPreprocessingClient: AudioPreprocessingClient {
+    private let detectSpeech: (@Sendable ([Float]) -> Bool?)?
     private let outputDirectory: URL
     private let clarityProcessor: WhisperOptimalAudioProcessor?
 
     init(
         outputDirectory: URL,
-        clarityProcessor: WhisperOptimalAudioProcessor? = nil
+        clarityProcessor: WhisperOptimalAudioProcessor? = nil,
+        detectSpeech: (@Sendable ([Float]) -> Bool?)? = nil
     ) {
+        self.detectSpeech = detectSpeech
         self.outputDirectory = outputDirectory
         self.clarityProcessor = clarityProcessor
     }
@@ -20,6 +23,7 @@ final class LiveAudioPreprocessingClient: AudioPreprocessingClient {
     func preprocess(audioURL: URL, processedSamples: [Float]?) async throws -> URL {
         let outputDirectory = outputDirectory
         let clarityProcessor = clarityProcessor
+        let detectSpeech = detectSpeech
         return try await Task.detached(priority: .userInitiated) {
             try FileManager.default.createDirectory(
                 at: outputDirectory,
@@ -30,7 +34,8 @@ final class LiveAudioPreprocessingClient: AudioPreprocessingClient {
                 inputURL: audioURL,
                 outputDirectory: outputDirectory,
                 processedSamples: processedSamples,
-                clarityProcessor: clarityProcessor
+                clarityProcessor: clarityProcessor,
+                detectSpeech: detectSpeech
             )
         }.value
     }
@@ -40,7 +45,8 @@ nonisolated private func preprocessAudio(
     inputURL: URL,
     outputDirectory: URL,
     processedSamples: [Float]?,
-    clarityProcessor: WhisperOptimalAudioProcessor?
+    clarityProcessor: WhisperOptimalAudioProcessor?,
+    detectSpeech: (@Sendable ([Float]) -> Bool?)?
 ) throws -> URL {
     let totalStart = DispatchTime.now().uptimeNanoseconds
 
@@ -63,16 +69,16 @@ nonisolated private func preprocessAudio(
     let clarityDuration = elapsedTime(since: clarityStart)
 
     let silenceStart = DispatchTime.now().uptimeNanoseconds
-    guard
-        let analysis = AudioSilenceTrimmer.analyze(
-            samples: samples,
-            sampleRate: input.sampleRate,
-            minimumSpeechDuration: VoicePenConfig.minimumSpeechSignalDuration
-        )
-    else {
+    let analysis = AudioSilenceTrimmer.analyze(
+        samples: samples,
+        sampleRate: input.sampleRate,
+        minimumSpeechDuration: VoicePenConfig.minimumSpeechSignalDuration
+    )
+    let detected = input.sampleRate == 16_000 ? detectSpeech?(samples) : nil
+    guard detected ?? (analysis != nil) else {
         throw AudioPreprocessingError.noSpeechDetected
     }
-    let trimRange = analysis.trimRange(
+    let trimRange = analysis?.trimRange(
         sampleCount: samples.count,
         sampleRate: input.sampleRate
     )

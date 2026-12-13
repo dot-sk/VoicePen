@@ -7,6 +7,11 @@ if [[ "${1:-}" == --gigaam ]]; then
   exec bash "$(dirname "${BASH_SOURCE[0]}")/publish-gigaam-model-assets.sh" "$@"
 fi
 
+if [[ "${1:-}" == --nemotron ]]; then
+  shift
+  exec bash "$(dirname "${BASH_SOURCE[0]}")/publish-native-model-assets.sh" nemotron "$@"
+fi
+
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 assets_dir="${1:-}"
 repository="${GITHUB_REPOSITORY:-dot-sk/VoicePen}"

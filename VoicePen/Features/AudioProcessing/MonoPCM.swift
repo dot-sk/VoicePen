@@ -47,18 +47,26 @@ nonisolated struct MonoPCM: Sendable {
         self.init(samples: samples, sampleRate: buffer.format.sampleRate)
     }
 
-    static func read(from url: URL) throws -> MonoPCM {
+    static func read(from url: URL, maximumFrames: Int = .max) throws -> MonoPCM {
         let file = try AVAudioFile(forReading: url)
+        let count = min(maximumFrames, Int(file.length))
+        guard count > 0 else { return MonoPCM(samples: [], sampleRate: file.processingFormat.sampleRate) }
         guard
             let buffer = AVAudioPCMBuffer(
                 pcmFormat: file.processingFormat,
-                frameCapacity: AVAudioFrameCount(file.length)
+                frameCapacity: AVAudioFrameCount(min(count, 65_536))
             )
-        else {
-            throw MonoPCMError.couldNotCreateBuffer
+        else { throw MonoPCMError.couldNotCreateBuffer }
+
+        // AVAudioFile can return a short buffer even before the end of a PCM WAV.
+        var samples = [Float]()
+        while samples.count < count {
+            let requested = min(Int(buffer.frameCapacity), count - samples.count)
+            try file.read(into: buffer, frameCount: AVAudioFrameCount(requested))
+            guard buffer.frameLength > 0 else { throw MonoPCMError.couldNotReadSamples }
+            samples.append(contentsOf: try MonoPCM(buffer: buffer).samples)
         }
-        try file.read(into: buffer)
-        return try MonoPCM(buffer: buffer)
+        return MonoPCM(samples: samples, sampleRate: file.processingFormat.sampleRate)
     }
 
     func resampled(to outputSampleRate: Double) throws -> MonoPCM {

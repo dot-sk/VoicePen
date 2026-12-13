@@ -80,8 +80,11 @@ nonisolated struct PreparedTranscription: @unchecked Sendable {
     private let operation: Operation
     let capabilities: RecognitionCapabilities
 
-    init(capabilities: RecognitionCapabilities = .whisper, operation: @escaping Operation) {
+    let dictationLanguage: String?
+
+    init(capabilities: RecognitionCapabilities = .whisper, dictationLanguage: String? = nil, operation: @escaping Operation) {
         self.capabilities = capabilities
+        self.dictationLanguage = dictationLanguage
         self.operation = operation
     }
 
@@ -95,10 +98,15 @@ nonisolated struct PreparedTranscription: @unchecked Sendable {
 
 nonisolated protocol TranscriptionClient: AnyObject, Sendable {
     func prepareTranscription() async throws -> PreparedTranscription
+    func prepareDictation(audioURL: URL) async throws -> PreparedTranscription
     func transcribe(_ request: TranscriptionRequest) async throws -> TranscriptionClientResult
 }
 
 extension TranscriptionClient {
+    func prepareDictation(audioURL: URL) async throws -> PreparedTranscription {
+        try await prepareTranscription()
+    }
+
     func prepareTranscription() async throws -> PreparedTranscription {
         PreparedTranscription { [self] request in
             try await transcribe(request)

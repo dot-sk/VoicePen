@@ -158,7 +158,8 @@ flowchart TB
     result["RecordingResult"]
     preprocess["LiveAudioPreprocessingClient"]
     denoise["RNNoiseAudioDenoiser<br/>best effort"]
-    trim["AudioSilenceTrimmer<br/>reject no speech and trim edges"]
+    detect["Silero on conditioned PCM<br/>RMS fallback on failure"]
+    trim["AudioSilenceTrimmer<br/>optional edge trim"]
     request["TranscriptionRequest<br/>glossary and language<br/>options empty"]
     asr["RoutingTranscriptionClient"]
     whisper["WhisperCppTranscriptionClient<br/>WhisperCppContext"]
@@ -175,7 +176,9 @@ flowchart TB
 
     up --> stop --> recorderStop
     wav --> recorderStop
-    recorderStop --> result --> preprocess --> denoise --> trim --> request
+    recorderStop --> result --> preprocess --> denoise --> detect
+    detect -- "speech" --> trim --> request
+    detect -- "no speech" --> restore
     request --> asr --> whisper --> filter --> normalize --> insert --> history
     history --> restore
     stop -. "after success or failure" .-> restore
@@ -186,9 +189,18 @@ returns, no previously submitted callback can still write to the recording
 session. This lets `LiveAudioRecordingSession` finish its `AVAudioFile` without
 an additional queue or polling.
 
-Push-to-Talk deliberately sends no VAD option to Whisper. RNNoise failure is
-logged and falls back to the captured audio; a no-speech result ends without
-transcription or insertion.
+Dictation checks the peak score from bundled CPU Silero on the same conditioned
+16 kHz signal used for recognition. One frame at 0.5 or above passes. If Silero
+is unavailable the existing RMS check decides. RMS still selects the optional
+edge trim. Accepted speech without an RMS range retains the whole signal. The
+decoder receives no VAD option. Empty audio skips transcription and insertion.
+A capture WAV is read until all requested frames arrive, including short reads.
+
+Debug builds can enable [per-recording language selection](../Tools/TinyLID/README.md)
+before model preparation. The detector sees a bounded prefix of the original
+capture and leaves preprocessing, archiving and decoder input intact. Each
+successful routed result carries optional detectedLanguage and recognitionLanguage
+in model metadata. The second field is the effective decoder mode, including auto.
 
 ## Meeting Capture Flow
 
@@ -385,3 +397,9 @@ without VAD. Push-to-Talk never requests VAD.
 | Diarization | Missing model, unusable timestamps, or runtime failure keeps the transcript without speaker labels. |
 | Meeting processing failure | Except for the expected all-silence case, a failed or partial history entry is saved with retryable recovery audio when possible. |
 | Successful cleanup | Meeting processing removes its tracked capture and derived files after persistence. Dictation temp files are swept by startup cleanup. Optional saved recordings and retained recovery files follow their own retention policies. |
+
+## Shared native English and bilingual recognition
+
+GigaAM v4 and Nemotron English use TranscribeTranscriptionClient and the single isolated VoicePenGigaAM framework. Model profiles validate capabilities and select effective options. Tracked loads are keyed by artifact and package identity. Prepared requests retain a lease through native completion, and each request creates a fresh session. The execution gate serializes model initialization and inference. Whisper retains its own adapter.
+
+Nemotron submits complete prepared mono 16 kHz audio through the offline API. The retired English Core ML streaming adapter and its synthetic 2.24 s tail are removed. English-only greedy decoding and final-only insertion remain the user contract. FluidAudio still serves speaker diarization. See [ADR-0016](adr/2026-12-13-nemotron-english-ggml.md).

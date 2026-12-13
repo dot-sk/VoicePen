@@ -58,7 +58,7 @@ final class GigaAMHostedIntegrationTests: XCTestCase {
         try FileManager.default.createDirectory(at: paths.userModelDirectory(for: model.id), withIntermediateDirectories: true)
         try Data([1, 2, 3, 4]).write(to: paths.userModelFile(for: model.id, fileName: model.localArtifactFileName))
         XCTAssertFalse(model.isInstalled(paths: paths))
-        try JSONEncoder().encode(GigaAMInstallationIdentity(model: model)).write(to: paths.userModelCompletionMarker(for: model.id))
+        try JSONEncoder().encode(TranscribeInstallationIdentity(model: model)).write(to: paths.userModelCompletionMarker(for: model.id))
         XCTAssertTrue(model.isInstalled(paths: paths))
         XCTAssertEqual(RecognitionCapabilities(model: model), .gigaAM)
         let images = (0..<_dyld_image_count()).compactMap { _dyld_get_image_name($0) }.map { String(cString: $0) }
@@ -85,13 +85,13 @@ final class GigaAMHostedIntegrationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: paths.userModelDirectory(for: giga.id), withIntermediateDirectories: true)
         try FileManager.default.linkItem(at: URL(fileURLWithPath: config.gigaAMModel), to: paths.userModelFile(for: giga.id, fileName: giga.localArtifactFileName))
-        try JSONEncoder().encode(GigaAMInstallationIdentity(model: giga)).write(to: paths.userModelCompletionMarker(for: giga.id))
+        try JSONEncoder().encode(TranscribeInstallationIdentity(model: giga)).write(to: paths.userModelCompletionMarker(for: giga.id))
         let request = TranscriptionRequest(audioURL: URL(fileURLWithPath: config.audio), glossaryPrompt: "", language: "auto")
         let timedRequest = TranscriptionRequest(audioURL: request.audioURL, glossaryPrompt: "", language: "auto", options: [.timestamps])
         var gigaOutputs: [TranscriptionClientResult] = []
         var whisperOutputs: [String] = []
         for gigaFirst in [true, false] {
-            let adapter = GigaAMTranscriptionClient(paths: paths)
+            let adapter = TranscribeTranscriptionClient(paths: paths)
             if gigaFirst {
                 gigaOutputs.append(try await adapter.transcribe(timedRequest, model: giga, decodingProfile: .standard))
                 let whisper = try await Task.detached { try WhisperCppContext(modelPath: config.whisperModel) }.value
