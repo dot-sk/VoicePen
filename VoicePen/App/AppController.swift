@@ -43,11 +43,13 @@ struct AppControllerStartTasks {
     let permissions: Task<Void, Never>?
     let modelWarmup: Task<Void, Never>?
     let meetingDiarizationModelWarmup: Task<Void, Never>?
+    let retiredGigaAMCleanup: Task<Void, Never>?
 
     static let empty = AppControllerStartTasks(
         permissions: nil,
         modelWarmup: nil,
-        meetingDiarizationModelWarmup: nil
+        meetingDiarizationModelWarmup: nil,
+        retiredGigaAMCleanup: nil
     )
 }
 
@@ -317,13 +319,13 @@ final class AppController: ObservableObject {
         }
         if selectedModel.backendKind == .gigaAM {
             lines += [
-                "Package: \(selectedModel.runtimePackageID ?? "unaccepted")", "Required stages: host frontend, Metal encoder, host CTC",
-                "Window policy: stock25-v1, at most 25 seconds including up to 2 seconds context per side", "Output: text; Meeting timecodes from CTC token alignment"
+                "Package: \(selectedModel.runtimePackageID ?? "unaccepted")", "Required stages: host frontend, Metal encoder, host RNN-T",
+                "Window policy: at most 25 seconds including about 2 seconds of context per side", "Output: text and token timestamps for Meeting timecodes"
             ]
             if let actual = gigaAMDiagnosticsStore?.snapshot(modelID: selectedModel.id) {
                 lines += [
                     "Last execution package: \(actual.packageID)", "Actual native backend: \(actual.nativeBackend)", "Input samples: \(actual.inputSampleCount)",
-                    "Native stages, ms: frontend=\(actual.frontendMilliseconds), encoder=\(actual.encoderMilliseconds), CTC=\(actual.decodingMilliseconds)"
+                    "Native stages, ms: frontend=\(actual.frontendMilliseconds), encoder=\(actual.encoderMilliseconds), RNN-T=\(actual.decodingMilliseconds)"
                 ]
             }
         }
@@ -555,6 +557,7 @@ final class AppController: ObservableObject {
             hideOverlayAfter: { [weak self] in self?.overlay.hide(after: $0) },
             updateStateAfterModelChange: { [weak self] in self?.updateStateAfterModelChange() },
             updateStateAfterIncompleteModelDownload: { [weak self] in self?.updateStateAfterIncompleteModelDownload() },
+            cleanupRetiredGigaAM: { [weak self] in await self?.cleanupRetiredGigaAM() },
             setError: { [weak self] in self?.setError($0) }
         )
     }
@@ -834,6 +837,7 @@ final class AppController: ObservableObject {
         let permissions = Task {
             await requestStartupPermissions()
         }
+        let retiredGigaAMCleanup = Task { await cleanupRetiredGigaAM() }
 
         appActivationObserver = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification, object: nil)
             .receive(on: DispatchQueue.main)
@@ -861,7 +865,8 @@ final class AppController: ObservableObject {
         return AppControllerStartTasks(
             permissions: permissions,
             modelWarmup: modelWarmup,
-            meetingDiarizationModelWarmup: nil
+            meetingDiarizationModelWarmup: nil,
+            retiredGigaAMCleanup: retiredGigaAMCleanup
         )
     }
 
@@ -874,9 +879,28 @@ final class AppController: ObservableObject {
     }
 
     private func reconcileSelectedModel() throws {
-        let model = modelManifest.compatibleModels.first { $0.id == settingsStore.selectedModelId } ?? recommendedModel
-        try settingsStore.updateRecognitionSelection(
-            settingsStore.recognitionSelection.selectingModel(model, models: modelManifest.compatibleModels))
+        let models = modelManifest.compatibleModels
+        var selection = settingsStore.recognitionSelection
+        if let replacement = models.first(where: { $0.id == VoicePenConfig.gigaAMModelId && $0.backendKind == .gigaAM }) {
+            selection = selection.migratingLegacyGigaAM(to: replacement)
+        }
+        let model = models.first { $0.id == selection.modelID } ?? recommendedModel
+        try settingsStore.updateRecognitionSelection(selection.selectingModel(model, models: models))
+    }
+
+    private func cleanupRetiredGigaAM() async {
+        guard let replacement = modelManifest.compatibleModels.first(where: { $0.id == VoicePenConfig.gigaAMModelId && $0.backendKind == .gigaAM }),
+            replacement.isInstalled(paths: paths),
+            await modelWarmupClient?.releaseResourcesForDeletion(modelID: VoicePenConfig.retiredGigaAMModelId) ?? true,
+            replacement.isInstalled(paths: paths)
+        else { return }
+        do {
+            try await Task.detached(priority: .utility) { [paths] in
+                try paths.removeRetiredGigaAMArtifacts(afterVerifying: replacement)
+            }.value
+        } catch {
+            retiredModelCleanupFailureHandler(error)
+        }
     }
 
     private func refreshAudioInputDevices(_ snapshot: AudioInputDeviceSnapshot? = nil) {
@@ -1339,13 +1363,14 @@ final class AppController: ObservableObject {
         insertText(latestTranscriptionText)
     }
 
-    func confirmAndDownloadModel() {
-        guard !isDownloadingModel else { return }
+    @discardableResult
+    func confirmAndDownloadModel() -> Task<Void, Never>? {
+        guard !isDownloadingModel else { return nil }
 
         if isModelInstalled {
             overlay.show(.done(message: "Model ready"))
             overlay.hide(after: 1.0)
-            return
+            return nil
         }
 
         let response = userPrompts.showAlert(
@@ -1364,8 +1389,8 @@ final class AppController: ObservableObject {
             activateBeforeShowing: false
         )
 
-        guard response == .alertFirstButtonReturn else { return }
-        downloadModel()
+        guard response == .alertFirstButtonReturn else { return nil }
+        return downloadModel()
     }
 
     func openModelFolder() {

@@ -4,6 +4,8 @@ nonisolated enum VoicePenConfig {
     static let modelDisplayName = "Fast Multilingual (Whisper Q5_0)"
     static let modelId = "ggml-large-v3-turbo-q5_0"
     static let retiredTranscriptionModelId = "ggml-large-v3-turbo-q5_1"
+    static let retiredGigaAMModelId = "gigaam-multilingual-600m-f16"
+    static let gigaAMModelId = "gigaam-v4-e2e-rnnt-q8_0"
     static let modelVersion = "large-v3-turbo-q5_0"
     static let modelSizeLabel = "574 MB"
     static let modelSourceRepo = "ggerganov/whisper.cpp"

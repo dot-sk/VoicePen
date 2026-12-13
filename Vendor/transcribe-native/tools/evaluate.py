@@ -11,7 +11,7 @@ import jiwer
 from prepare import sha256
 from parity import validate_policy
 ROOT=Path(__file__).resolve().parents[1]
-RESEARCH=ROOT.parents[1]/'openspec/changes/add-gigaam-600m-transcribe-fork/research'
+RESEARCH=ROOT.parents[1]/'openspec/changes/archive/2026-10-23-add-gigaam-600m-transcribe-fork/research'
 
 
 def verify_policy_digests(pins, dependency_root=RESEARCH/'dependencies'):
@@ -86,7 +86,7 @@ def evaluate(entries,candidate,oracle,baseline,candidate_identity,oracle_identit
         sid=entry['id'];calls=[r for r in candidate if r['sample_id']==sid]
         if len({r['text'] for r in calls})!=1: failures.append({'sample_id':sid,'check':'repeat output stability'})
         first=calls[0]
-        for name,reference in [('matched-window oracle',oracle[sid]),('research stock25 baseline',frozen[sid])]:
+        for name,reference in [('matched-window oracle',oracle[sid]),('research zapformer25 baseline',frozen[sid])]:
             if base(first['text'])!=base(reference['text']): failures.append({'sample_id':sid,'check':name})
         rows.append({'sample_id':sid,'raw_text':first['text'],'protocols':{name:edit_metrics(entry['reference'],first['text'],norm) for name,norm in norms.items()},'calls':calls,'oracle_equal':base(first['text'])==base(oracle[sid]['text']),'baseline_equal':base(first['text'])==base(frozen[sid]['text'])})
     aggregates={}

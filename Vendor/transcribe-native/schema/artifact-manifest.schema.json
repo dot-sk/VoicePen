@@ -6,10 +6,10 @@
   "properties": {
     "schema_version": {"const": 1},
     "acceptance": {"enum": ["unaccepted", "accepted"]},
-    "interface_version": {"const": "0.4.0"},
+    "interface_version": {"const": "0.5.2"},
     "candidate": {"type": "string", "minLength": 1},
     "target": {"type": "object", "required": ["platform", "architecture", "deployment_target"]},
-    "profile": {"type": "object", "required": ["id", "version", "window_policy", "weight_storage", "activations", "frontend", "encoder", "ctc_projection", "ctc_search"]},
+    "profile": {"type": "object", "required": ["id", "version", "window_policy", "weight_storage", "frontend", "encoder", "decoder"]},
     "model": {"type": "object", "required": ["source_revision", "weights_sha256", "gguf_sha256", "languages"]},
     "source": {"type": "object", "required": ["upstream", "patches"]},
     "licenses": {"type": "array", "minItems": 1, "items": {"type": "string"}},

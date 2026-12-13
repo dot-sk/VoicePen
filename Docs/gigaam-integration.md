@@ -1,141 +1,43 @@
-# GigaAM integration and local acceptance
+# GigaAM v4 in VoicePen
 
-GigaAM Multilingual 600M F16 uses the isolated `VoicePenGigaAM` framework.
-Whisper remains the recommended model and continues to use whisper.cpp.
-The GigaAM profile recognizes Russian, English, Kazakh, Kyrgyz and Uzbek
-automatically with greedy CTC. Meeting timecodes and speaker labels use its
-aligned CTC tokens and the existing local diarizer when those options are
-enabled; the native backend still reports no direct timestamp result. Dictionary
-replacements still apply after recognition. The app keeps
-saved Whisper language, decoding and Meeting preferences for switching back.
+VoicePen ships one GigaAM profile for automatic Russian and English dictation and Meetings. It uses greedy E2E RNN-T decoding, preserving casing, numbers and punctuation. The 255 MB Q8_0 GGUF is downloaded only after confirmation and verified by size and SHA-256. Whisper remains recommended. Existing 600M selections migrate to v4, including compatible remembered languages. Unsupported legacy languages fall back to automatic recognition for the migrated selection. User history keeps its original model identity.
 
-## Delivery state
+The old files never satisfy a v4 request. Installation or the next launch verifies the new model before retiring managed old weights, partial downloads and completion markers. Active use delays cleanup. Other files and symbolic links are left alone.
 
-The exact F16 package/model pair is accepted for local use on the tested Apple
-M1 Max with macOS 26.6.2. General native distribution acceptance remains open
-because actual macOS 15 execution has not been verified. The canonical native
-manifest retains its candidate status; the separate host-local report records
-the reviewed evidence without changing the tested binary.
+## Runtime
 
-The model and license archive are published in
-[the immutable GigaAM asset release](https://github.com/dot-sk/VoicePen/releases/tag/model-assets-gigaam-600m-f16-v1).
-Both public downloads passed complete size and SHA-256 readback. The bundled
-manifest now offers GigaAM Multilingual 600M F16 alongside Whisper, which remains
-recommended. Choose GigaAM in Model settings and confirm Download Model to
-install its 1.17 GB weights. Recognition then works offline. This does not
-publish a native framework or application update.
+The [native recipe](../Vendor/transcribe-native/README.md) builds a private transcribe.cpp framework. The pinned encoder uses Metal with host feature extraction and host RNN-T decoding. Long audio is stitched in encoder space with windows up to 25 seconds, approximately two seconds of overlap context per side and Zapformer stride alignment. One continuous decoder consumes the retained frames.
 
-`Vendor/transcribe.spm/candidate-manifest.json` records the exact local native
-package. Both SwiftPM and the Xcode app consume the same prepared XCFramework.
-`scripts/prepare-gigaam-runtime.sh` compares that manifest and validates all
-file hashes and symlinks before copying ignored artifacts. The explicit
-`--allow-unaccepted-candidate` flag permits local evaluation only.
+The adapter aligns SentencePiece output to UTF-8 bytes before applying dictionary replacements. Native positions can repeat within one encoder frame. Missing alignment leaves plain text intact. Confidence uses normalized emitted-token evidence independently of timestamp display. The v4 review threshold of 0.4 is provisional pending labeled calibration. Timing and posteriors never require a second recognition pass.
 
-Prepare local model publication inputs without compiling Core ML or publishing:
+## Verification
+
+Run the following from the repository root using a private scratch directory. The regular unit suite uses temporary installations. Hosted integration needs a model entry, both models and a mono 16 kHz WAV to exercise actual inference.
 
 ```sh
-bash scripts/build-model-assets.sh --gigaam MODEL_GGUF OUTPUT_DIR PACKAGE_DIR
+make test
+make build
+P="$PWD/.local/asr-quality/v4-probe"
+jq '.compatibleModels[] | select(.backend == "gigaAM")' VoicePen/Resources/model-manifest.json > "$P/entry.json"
+bash scripts/prepare-gigaam-hosted-fixtures.sh "$P/entry.json" "$P/v4-Q8_0.gguf" "$WHISPER_BIN" "$WAV" "$P/hosted"
+TEST_RUNNER_VOICEPEN_GIGAAM_HOSTED_CONFIG="$P/hosted/config.json" make integration-test
+bash scripts/run-gigaam-coexistence.sh "$P/v4-Q8_0.gguf" "$WHISPER_BIN" "$PCM" "$P/coexistence"
 ```
 
-The output contains the GGUF, deterministic license/provenance archive, digest
-list, review plan and model-manifest entry. The dedicated publisher verifies
-both public downloads before emitting a verified entry for activation.
-See the exact assets, coordinates and commands in
-[the publication review](model-assets/GIGAAM-600M-F16.md).
-
-## Automated checks
-
-`make test` covers capability policy, captured routing, dictionary behavior,
-shared loading, cancellation, leases, generation guards, verified local
-installation, existing Whisper behavior, and Meeting timing fallback decisions.
-`make build` checks app wiring. `make integration-test` checks the hosted app,
-framework embedding, local installation and both native load orders.
-Prepare isolated fixtures with `scripts/prepare-gigaam-hosted-fixtures.sh`.
-Its Whisper fixture contains only the GGML weights, so the coexistence test
-uses the Metal encoder and does not load or compile a Core ML companion.
-The production Whisper installation policy is unchanged.
-
-Xcode normally overrides framework lookup to its build-products directory.
-The ordinary hosted check compares loaded and embedded GigaAM payloads.
-To require the actual embedded framework in a copied app, first run
-`make integration-test INTEGRATION_TEST_ACTION=build-for-testing`, then use
-`Tools/GigaAMIntegration/prepare_hosted_run.py` with that generated xctestrun,
-the built app and a new temporary output directory. Execute its result with
-`make integration-test INTEGRATION_TEST_ACTION=test-without-building
-INTEGRATION_TEST_RUN=ABSOLUTE_RELOCATED_XCTESTRUN`. This test requires the
-framework path inside the copied app, a matching embedded digest, bounded
-execution and a runtime PATH containing only `/usr/bin:/bin`.
-
-`scripts/run-gigaam-coexistence.sh` separately builds and runs a relocated C
-consumer with both native frameworks, both load orders, cancellation/reuse,
-private-symbol/class checks and no global Metal resource override.
-
-Run the production adapter on the frozen saved ASR inputs with:
+PCM is raw mono Float32 at 16 kHz. Both native load orders, cancellation, reuse and symbol isolation are checked independently of the app. For the long-input check, prepare a two-hour sparse WAV using Tools/GigaAMIntegration/prepare_stress.py with speech of at least eight words. Run the following in a fresh directory.
 
 ```sh
-VOICEPEN_GIGAAM_EVALUATION_DATASET=ABSOLUTE_DATASET_JSON \
-VOICEPEN_GIGAAM_MODEL=ABSOLUTE_GGUF \
-VOICEPEN_GIGAAM_MODEL_ENTRY=ABSOLUTE_MODEL_ENTRY_JSON \
-VOICEPEN_GIGAAM_OUTPUT=ABSOLUTE_PRIVATE_ADAPTER_OUTPUT_JSON \
-make test TEST_FILTER=GigaAMOfflineEvaluationTests.productionAdapterRunsFrozenPreprocessedInputs
-
-uv --native-tls run --no-project --python 3.13 \
-  --with soundfile==0.14.0 --with jiwer==4.0.0 \
-  Tools/GigaAMIntegration/score_adapter.py \
-  --dataset DATASET_JSON --adapter ADAPTER_OUTPUT_JSON \
-  --native EXACT_NATIVE_EVALUATION_JSON --output PRIVATE_REPORT_JSON
+uv run --no-project --python 3.13 --with soundfile==0.14.0 --with numpy python Tools/GigaAMIntegration/prepare_stress.py --speech "$WAV" --output "$P/stress.wav"
+VOICEPEN_GIGAAM_MODEL="$P/v4-Q8_0.gguf" VOICEPEN_GIGAAM_MODEL_ENTRY="$P/entry.json" \
+VOICEPEN_GIGAAM_STRESS_INPUT="$P/stress.wav" VOICEPEN_GIGAAM_STRESS_SPEECH="$WAV" \
+VOICEPEN_GIGAAM_STRESS_OUTPUT="$P/stress-result.json" make test TEST_FILTER=productionAdapterProcessesBoundedTwoHourMaster
+python3 Tools/GigaAMIntegration/check_stress.py --result "$P/stress-result.json" --output "$P/stress-evidence.json"
 ```
 
-The Swift test validates audio hashes, calls the production adapter directly
-without another preprocessing pass, and stores raw text before post-filtering
-or dictionary replacement. The scorer verifies the frozen policy digests,
-requires per-file base-normalized native equality, and reports all four frozen
-WER/CER protocols. Outputs stay in ignored private storage.
+On an M1 Max with macOS 27.2.1 the Swift adapter consumed 115,200,000 samples in 65.3 s with peak process RSS 1.68 GiB. Speech was present at both ends, with the last word ending at 7200 s. This checks duration and anchor retention. It does not measure continuous speech accuracy or guarantee every interior frame.
 
-The candidate.2 local adapter run passed all 27 recordings with complete sample
-counts and stable raw output over three warm calls per recording. Its model SHA
-is `06b1224edb7eb9b9b797c5d25539b6aa852e6a069fbfdce706760a3135e26cae`;
-its framework SHA is
-`f2fe97a8a947483484d60c8af5e4179b26355387c2765cf83d62a7a83dbb3330`.
-Base WER/CER was 8.084239% / 4.298487%; alias-normalized WER/CER was
-5.513955% / 1.905637%. The hesitation-filtered variants had the same scores.
-The isolated test measured cold load at 4.370 seconds, median warm adapter time
-at 0.486 seconds, and median adapter overhead above reported native compute at
-0.224 seconds, with 2,530,836,480 bytes peak process RSS. These include the
-Swift test host and file decoding; they are not a UI latency guarantee.
-Private evidence is in
-`.local/asr-quality/gigaam-app-adapter-v3/evaluation-complete.json` and
-`adapter-corpus-complete.json`. This is adapter evidence for the exact candidate,
-not native-package acceptance or delivery approval.
+## Acceptance
 
-`Tools/GigaAMIntegration/prepare_stress.py` creates a 120-minute master with
-the same saved speech at the start and end and silence between them. The
-optional `VOICEPEN_GIGAAM_STRESS_INPUT`, `VOICEPEN_GIGAAM_STRESS_SPEECH` and
-`VOICEPEN_GIGAAM_STRESS_OUTPUT` environment variables enable its production
-adapter test. It requires both speech occurrences, records peak RSS and wall
-time, and reports resource/runtime failures explicitly. A two-hour fixture is
-separate evidence from the ordinary corpus, whose maximum is 81.152 seconds.
-The candidate.2 run completed the two-hour request in 113.454 seconds, with
-4,348,739,584 bytes peak process RSS and both speech anchors preserved.
-`Tools/GigaAMIntegration/check_stress.py` verified continuous retention across
-343 native windows through all 180,000 encoder frames, each bounded to 25
-seconds. This sparse-speech stress fixture establishes duration and memory
-coverage; it is not a two-hour continuous-speech quality benchmark.
+The five public fixtures verify native and Swift output and performance. The private 27-recording evaluation remains required for rollout. Run the same Swift adapter test with VOICEPEN_GIGAAM_EVALUATION_DATASET, VOICEPEN_GIGAAM_MODEL, VOICEPEN_GIGAAM_MODEL_ENTRY and VOICEPEN_GIGAAM_OUTPUT using `make test TEST_FILTER=productionAdapterRunsFrozenPreprocessedInputs`. Use Tools/GigaAMIntegration/score_adapter.py with the matching native report. Keep outputs private. The archived normalization policies are immutable.
 
-## Ownership and rollback
-
-GigaAM requests share tracked loads by model version, digest and package ID.
-A prepared request keeps a context lease. A cancellation token belongs to one
-request; canceled queued work cannot cancel another request. The shared native
-gate prevents expensive Whisper and GigaAM work from overlapping. Native work
-stays tracked until it returns, including after a UI timeout. Model deletion
-waits for an unused native context and removes only that model's directory.
-
-Routine diagnostics contain model/package identities, effective options and
-stage/timing information. They do not contain audio or transcript content.
-
-Roll back the application and native package together using the previous
-accepted wrapper manifest, GGUF digest and distributable model manifest.
-Preserve user history and installed model files. An older app follows its
-existing unsupported-selection recovery. No settings schema migration or
-automatic model migration is introduced.
+See the [asset record](model-assets/GIGAAM-V4.md) and [ADR-0015](adr/2026-12-13-gigaam-v4.md). The distribution candidate is unaccepted pending frozen quality evidence and actual macOS 15 verification. No first-party publication is required to exercise the pinned mirror.

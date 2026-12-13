@@ -5,6 +5,21 @@ nonisolated struct RecognitionSelection: Equatable {
     var modelID: String
     var rememberedModels: [String: String]
 
+    func migratingLegacyGigaAM(to replacement: ModelManifestModel) -> Self {
+        var migrated = self
+        let legacyID = VoicePenConfig.retiredGigaAMModelId
+        for (language, modelID) in rememberedModels where modelID == legacyID {
+            migrated.rememberedModels[language] = Self.supports(replacement, language: language) ? replacement.id : nil
+        }
+        if modelID == legacyID {
+            migrated.modelID = replacement.id
+            if !Self.supports(replacement, language: language) {
+                migrated.language = "auto"
+            }
+        }
+        return migrated
+    }
+
     static func supports(_ model: ModelManifestModel, language: String, locale: Locale = .current) -> Bool {
         let resolved = TranscriptionLanguageResolver.resolve(language, locale: locale)
         if resolved == "auto" {

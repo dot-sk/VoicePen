@@ -1,52 +1,47 @@
 {
   "schema_version": 1,
-  "candidate": "voicepen-gigaam-600m-0.1.0-candidate.3",
+  "candidate": "voicepen-gigaam-v4-1",
   "acceptance": "unaccepted",
   "upstream": {
     "repository": "https://github.com/handy-computer/transcribe.cpp",
-    "commit": "1dc22facfc931e2f8adb43924b0e38b9c46f83c7",
-    "archive_sha256": "8de024900d57de3da44f707cbcb5dd2dba4d448b97b3bc05ccd230952a3f6d87"
+    "commit": "1690f28829bb5690de013b5b9b9d1c387b373209",
+    "archive_sha256": "96cd769dbb60bd38bb7342773c5b86e4648f264a2bc91eee61e5a4e4e2c667f0"
   },
   "ggml": {
-    "commit": "d7cb574130e6f01ad25b3289685489200febcd74",
+    "commit": "2ca32666e16586ff4e8008b8c92f2e534b8e4f51",
     "upstream_patches": [
       "0001-fix-threadpool-oversubscription.patch",
-      "0002-backend-reg-filter.patch"
+      "0002-backend-reg-filter.patch",
+      "0003-metal-mapped-buffer-null.patch",
+      "0004-cpu-x86-score-os-xsave-check.patch",
+      "0005-vulkan-keep-physical-devices.patch",
+      "0006-dev-props-device-uuid.patch"
     ]
   },
   "model": {
-    "source_repository": "ai-sage/GigaAM-Multilingual",
-    "source_revision": "3905cd51c3ed4e88c8edf33f3302969ba480a327",
-    "weights_sha256": "d6d7bcef5e1b77700c84d669635a88021724fd3b1ae0c408890bccdf3c8d2269",
-    "config_sha256": "72c544eec78996dc57ed88f8308d735647644e981ec81f46ce945ee1b027a174",
+    "source_repository": "ai-sage/GigaAM-v4",
+    "source_revision": "180301a192bb45bc2b2ca122e0d4aab24ffe7a96",
+    "weights_sha256": "2c38690c38edbd9dfc2190f1a2dacdcfbea2a692078457fc145a6034c031840a",
+    "config_sha256": "05bc09964ee47e29c1e926ef01d70978e3d686d102f1ca0324067bead88682ca",
+    "tokenizer_sha256": "f547bcb38e071694ef1ddb25d9d40c86b4ab88cd0b16ab9fd52f27dd52c48e39",
     "languages": [
       "ru",
-      "en",
-      "kk",
-      "ky",
-      "uz"
-    ]
+      "en"
+    ],
+    "gguf_sha256": "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29"
   },
   "profile": {
-    "id": "gigaam-multilingual-large-ctc",
+    "id": "gigaam-v4-e2e-rnnt",
     "version": 1,
-    "window_policy": "stock25-v1",
-    "weight_storage": "F16",
-    "activations": "F32",
+    "window_policy": "zapformer25-v1",
+    "weight_storage": "Q8_0",
     "frontend": "host",
     "encoder": "Metal",
-    "ctc_projection": "host",
-    "ctc_search": "host",
-    "tensor_integrity": "CRC32 per serialized tensor; outer SHA256 pins artifact"
+    "decoder": "host"
   },
   "head_decision": {
-    "selected": "host",
-    "research_pairs": 81,
-    "mean_delta_bootstrap_95ci_ms": [
-      -2.332,
-      0.348
-    ],
-    "reason": "End-to-end confidence interval crosses zero"
+    "selected": "e2e",
+    "decoding": "greedy RNNT"
   },
   "target": {
     "platform": "macOS",
@@ -58,13 +53,13 @@
   "python": {
     "version": "3.13",
     "packages": [
-      "numpy==2.5.4",
+      "numpy==2.5.5",
       "gguf==0.19.0",
+      "sentencepiece==0.2.3",
       "safetensors==0.8.0",
       "soundfile==0.14.0",
       "jiwer==4.0.0",
-      "gigaam-multilingual-mlx==0.2.0",
-      "mlx==0.32.4"
+      "cmake==4.5.1"
     ]
   },
   "corpus_snapshot": "c49eabd7e9a517bb85185f61c7b182af127071d3eaaa8ec49f8fc624fdec4561",

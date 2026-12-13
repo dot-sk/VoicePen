@@ -19,7 +19,7 @@ if __name__=='__main__':
     pins=json.loads((ROOT/'pins.json').read_text())
     entries=verify_dataset(a.dataset,pins.get('evaluation_inputs',{}).get('dataset_sha256'))
     a.output.mkdir(parents=True,exist_ok=False)
-    metadata={'role':'native-F16','window_policy':'stock25-v1','model_sha256':sha256(a.model),'client_sha256':sha256(a.client),'dataset_sha256':sha256(a.dataset),'threads':4,'repeats':3,'warmup':'one same-shape input before each recording; excluded','platform':platform.platform(),'architecture':platform.machine(),'stage_placement':{'frontend':'host','encoder':'Metal','ctc_projection':'host','ctc_search':'host'},'pins':pins}
+    metadata={'role':'native-Q8_0','window_policy':'zapformer25-v1','model_sha256':sha256(a.model),'client_sha256':sha256(a.client),'dataset_sha256':sha256(a.dataset),'threads':4,'repeats':3,'warmup':'one same-shape input before each recording; excluded','platform':platform.platform(),'architecture':platform.machine(),'stage_placement':{'frontend':'host','encoder':'Metal','rnnt':'host'},'pins':pins}
     if a.package:
         from package import verify
         manifest=verify(a.package)
@@ -36,9 +36,9 @@ if __name__=='__main__':
             try:run([a.client.resolve(),a.model.resolve(),pcm.resolve(),'3'],log,180)
             finally:pcm.unlink(missing_ok=True)
             text=log.read_text()
-            if 'encoder=Metal arithmetic_nodes=' not in text:raise ValueError('missing encoder graph placement proof')
+            if '{"actual_backend":"MTL' not in text:raise ValueError('missing Metal backend')
             rows=[json.loads(line) for line in text.splitlines() if line.startswith('{"repeat"')]
-            if len(rows)!=3:raise ValueError('incomplete recording calls')
+            if [row['repeat'] for row in rows] != [0,1,2]:raise ValueError('incomplete recording calls')
             for row in rows:
                 if row['status'] or row['sample_count']!=len(audio):raise ValueError('failed or truncated call')
                 output.write(json.dumps({'sample_id':e['id'],**row},ensure_ascii=False)+'\n')

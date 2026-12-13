@@ -1,8 +1,8 @@
 {
   "acceptance": "unaccepted",
   "build_inputs": {
-    "compiler": "AppleClang 21.0.0.21000334",
-    "compiler_configuration_sha256": "0d7532c189f7dfadf92e71ec4989c9faf8d807ec10844316e6538c4072145ca6",
+    "compiler": "AppleClang 21.0.0.21000401",
+    "compiler_configuration_sha256": "dbf08cdfd5b13efbbc0febe5334e80df32907d414ad6d384e16376c237a05620",
     "flags": {
       "GGML_METAL_EMBED_LIBRARY": true,
       "TRANSCRIBE_BUILD_SHARED": false,
@@ -14,128 +14,114 @@
       "parallelism": 2,
       "signing": "unsigned local candidate"
     },
-    "sdk": "27.0"
+    "sdk": "27.2"
   },
-  "candidate": "voicepen-gigaam-600m-0.1.0-candidate.3",
+  "candidate": "voicepen-gigaam-v4-1",
   "files": {
-    "VoicePenGigaAM.framework/Versions/A/Headers/transcribe.abihash": "414ec740f88cfbe8f975c9375d60509d0a51faf54bc518684fa057423d27d295",
-    "VoicePenGigaAM.framework/Versions/A/Headers/transcribe.h": "202a9e17f9828c85315125dd38dacd73f8be51db0de190da7e29d753b0953a76",
+    "VoicePenGigaAM.framework/Versions/A/Headers/transcribe.abihash": "9229877283c466d0a5ea8e7a4571dd172d202ead11dbff6e226d35bd93044df9",
+    "VoicePenGigaAM.framework/Versions/A/Headers/transcribe.h": "e742a516e87e646226be331731d6735ec28e7f015a31af96c513a85168fcd1a6",
     "VoicePenGigaAM.framework/Versions/A/Headers/transcribe/diarize.h": "a818f6cb2fc6eccfded234d50e0a51725f564453533dde9dce8bb1aefcbb201c",
-    "VoicePenGigaAM.framework/Versions/A/Headers/transcribe/extensions.h": "8aa49d65e1c7b1815f05b4ccb642081be21fb136247781e8415926f45c36314a",
+    "VoicePenGigaAM.framework/Versions/A/Headers/transcribe/extensions.h": "beb312f169d6fb26fb1f7690c6b0b31ed3668f23e6b54e85173b9e86adba0c28",
     "VoicePenGigaAM.framework/Versions/A/Headers/transcribe/langid.h": "71367bc67a2b7835aeac53ba1cd4b65357d60ad0f55cb70aa5f0757c71601d35",
     "VoicePenGigaAM.framework/Versions/A/Headers/transcribe/moonshine_streaming.h": "fe67db1635f2c15059d88f54095f6c14c6ae315e09f9a1d447d0f075f5de5e20",
     "VoicePenGigaAM.framework/Versions/A/Headers/transcribe/parakeet.h": "969a8d124ae837cdff3038f22a1a6037f5a68d5f906a4cf731154cb756b3b132",
     "VoicePenGigaAM.framework/Versions/A/Headers/transcribe/sortformer.h": "9602a3308b9cf9b427495922172787ff3246cef2b229369d0abe35046f74ef74",
-    "VoicePenGigaAM.framework/Versions/A/Headers/transcribe/vad.h": "8dec48a2d6c6b72f977011813fb5aee333815724322b65dbdc293235b99b11a3",
+    "VoicePenGigaAM.framework/Versions/A/Headers/transcribe/turn.h": "932d71400d0b83bbc9adc9e507c95a356614a7e8d1e4b9936e86e3f3ef10a026",
+    "VoicePenGigaAM.framework/Versions/A/Headers/transcribe/vad.h": "fcb983bfac0b1c70e96df936503b62b41a16453363e2280e408e2489a2f32f9a",
     "VoicePenGigaAM.framework/Versions/A/Headers/transcribe/voxtral_realtime.h": "de0321ce95f54904a76a72bdef267621d499c3bcae0cd319587fb9f4242f8082",
     "VoicePenGigaAM.framework/Versions/A/Headers/transcribe/whisper.h": "1edaab9c696f534eaa2b84c32d2f897795e10061b81f04d70a00301d23e9ede5",
     "VoicePenGigaAM.framework/Versions/A/Modules/module.modulemap": "a05b75eda59661130747fc6c96007d852fbfa10a4b460380725dedfc5ff62432",
-    "VoicePenGigaAM.framework/Versions/A/Resources/Info.plist": "ffc021d1dc920e90dfbfef5dd8390e49c609bbdf2503880833c24b44b38f93da",
-    "VoicePenGigaAM.framework/Versions/A/VoicePenGigaAM": "a5d910bb9132090474b49f554a84cd179cf117dcb70576da1606106a0a97f1c9",
+    "VoicePenGigaAM.framework/Versions/A/Resources/Info.plist": "7928f84b3c1e041e4d5347485d163fe70bbef4f5ea483fd65eef8133d8ae348a",
+    "VoicePenGigaAM.framework/Versions/A/VoicePenGigaAM": "fc2edcbae43fb115f46022cdc4afa577aedca262da341ffc5596cf63b21d0da9",
     "VoicePenGigaAM.xcframework/Info.plist": "e86de8efc928d1fce3ad793c3777fc77b8562ddc78eafb210d588bd2bfb44d4c",
-    "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Headers/transcribe.abihash": "414ec740f88cfbe8f975c9375d60509d0a51faf54bc518684fa057423d27d295",
-    "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Headers/transcribe.h": "202a9e17f9828c85315125dd38dacd73f8be51db0de190da7e29d753b0953a76",
+    "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Headers/transcribe.abihash": "9229877283c466d0a5ea8e7a4571dd172d202ead11dbff6e226d35bd93044df9",
+    "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Headers/transcribe.h": "e742a516e87e646226be331731d6735ec28e7f015a31af96c513a85168fcd1a6",
     "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Headers/transcribe/diarize.h": "a818f6cb2fc6eccfded234d50e0a51725f564453533dde9dce8bb1aefcbb201c",
-    "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Headers/transcribe/extensions.h": "8aa49d65e1c7b1815f05b4ccb642081be21fb136247781e8415926f45c36314a",
+    "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Headers/transcribe/extensions.h": "beb312f169d6fb26fb1f7690c6b0b31ed3668f23e6b54e85173b9e86adba0c28",
     "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Headers/transcribe/langid.h": "71367bc67a2b7835aeac53ba1cd4b65357d60ad0f55cb70aa5f0757c71601d35",
     "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Headers/transcribe/moonshine_streaming.h": "fe67db1635f2c15059d88f54095f6c14c6ae315e09f9a1d447d0f075f5de5e20",
     "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Headers/transcribe/parakeet.h": "969a8d124ae837cdff3038f22a1a6037f5a68d5f906a4cf731154cb756b3b132",
     "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Headers/transcribe/sortformer.h": "9602a3308b9cf9b427495922172787ff3246cef2b229369d0abe35046f74ef74",
-    "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Headers/transcribe/vad.h": "8dec48a2d6c6b72f977011813fb5aee333815724322b65dbdc293235b99b11a3",
+    "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Headers/transcribe/turn.h": "932d71400d0b83bbc9adc9e507c95a356614a7e8d1e4b9936e86e3f3ef10a026",
+    "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Headers/transcribe/vad.h": "fcb983bfac0b1c70e96df936503b62b41a16453363e2280e408e2489a2f32f9a",
     "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Headers/transcribe/voxtral_realtime.h": "de0321ce95f54904a76a72bdef267621d499c3bcae0cd319587fb9f4242f8082",
     "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Headers/transcribe/whisper.h": "1edaab9c696f534eaa2b84c32d2f897795e10061b81f04d70a00301d23e9ede5",
     "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Modules/module.modulemap": "a05b75eda59661130747fc6c96007d852fbfa10a4b460380725dedfc5ff62432",
-    "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Resources/Info.plist": "ffc021d1dc920e90dfbfef5dd8390e49c609bbdf2503880833c24b44b38f93da",
-    "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/VoicePenGigaAM": "a5d910bb9132090474b49f554a84cd179cf117dcb70576da1606106a0a97f1c9",
-    "dependencies.txt": "5495755db3c1578c87d4c6ae307a49ddcac7bdc7b3adfcbcf156374a1300e677",
-    "exports.txt": "e58e569d53867d8cf799aab7eae5dcffad128e375f7c53eb9c3ded7a7cb61d2d",
-    "licenses/LICENSE.derived-model": "df817241931b5d4cff1145fd36f51cdcfa3ccaf3b2648f983570a5eb82e92882",
+    "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Resources/Info.plist": "7928f84b3c1e041e4d5347485d163fe70bbef4f5ea483fd65eef8133d8ae348a",
+    "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/VoicePenGigaAM": "fc2edcbae43fb115f46022cdc4afa577aedca262da341ffc5596cf63b21d0da9",
+    "dependencies.txt": "e97f22aee6588037bf77ef61b7433d8c857f989d7c83248ee11de7795b6ad0a4",
+    "exports.txt": "28ab7c22fb2d22b821751ea3925a30f26428611ca6b10580627111844b334e02",
     "licenses/LICENSE.ggml": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d",
     "licenses/LICENSE.miniz": "6f20fa7672b00e2e975c291df737cf227addf3ad32e36fef3fe0f416e4664d3d",
     "licenses/LICENSE.silero_vad": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b",
-    "licenses/LICENSE.source-repository": "f00de6715714c7a63d08639cdbfaa40224eefc407302614bd19f1a8b98c875aa",
+    "licenses/LICENSE.source-repository": "d02ed0afc408cb4ed5eb34b233096ad8c3db8b6751cd9385276a6725dbf92925",
     "licenses/LICENSE.transcribe": "86a53633b56f6b029d3cb42158bcc7aac0cdff898aceb13e83b93e368bbc4ac6",
-    "licenses/README.md": "a7164a868bcafc3bbbab7ce2b249d1e2515880c04824889d11b522ecf8b53e29",
-    "licenses/THIRD_PARTY_NOTICES.derived.md": "1c37920e7318e2e5cc39a3b229661ccd8a980655762c1a3b40832f304bab2448",
-    "licenses/derived-model-card.md": "45cba23633f1351a01e2ed799500c08780380502530c75cb75d67711d77cc207",
-    "licenses/source-model-card.md": "097997908f232ec01f47f5155a462ad0b5aa9f1383594827903f46290e6b57bc"
+    "licenses/README.md": "c978ed2c45e5a57927d4233cd1e936e45d5eb2ef19fa04eb0dcdf095de90e31d",
+    "licenses/source-model-card.md": "82328c1b731fe3456f3e9ddde830b87e675925ac1ddfb0fccc97af570166687e"
   },
   "ggml": {
-    "commit": "d7cb574130e6f01ad25b3289685489200febcd74",
+    "commit": "2ca32666e16586ff4e8008b8c92f2e534b8e4f51",
     "upstream_patches": [
       "0001-fix-threadpool-oversubscription.patch",
-      "0002-backend-reg-filter.patch"
+      "0002-backend-reg-filter.patch",
+      "0003-metal-mapped-buffer-null.patch",
+      "0004-cpu-x86-score-os-xsave-check.patch",
+      "0005-vulkan-keep-physical-devices.patch",
+      "0006-dev-props-device-uuid.patch"
     ]
   },
   "head_decision": {
-    "mean_delta_bootstrap_95ci_ms": [
-      -2.332,
-      0.348
-    ],
-    "reason": "End-to-end confidence interval crosses zero",
-    "research_pairs": 81,
-    "selected": "host"
+    "decoding": "greedy RNNT",
+    "selected": "e2e"
   },
-  "interface_version": "0.4.0",
+  "interface_version": "0.5.2",
   "licenses": [
-    "licenses/LICENSE.transcribe",
-    "licenses/LICENSE.miniz",
-    "licenses/derived-model-card.md",
-    "licenses/README.md",
-    "licenses/source-model-card.md",
     "licenses/LICENSE.ggml",
+    "licenses/LICENSE.miniz",
+    "licenses/LICENSE.silero_vad",
     "licenses/LICENSE.source-repository",
-    "licenses/THIRD_PARTY_NOTICES.derived.md",
-    "licenses/LICENSE.derived-model",
-    "licenses/LICENSE.silero_vad"
+    "licenses/LICENSE.transcribe",
+    "licenses/README.md",
+    "licenses/source-model-card.md"
   ],
   "metal_resources": "embedded, framework-owned source; no bundle/env/cwd lookup",
   "model": {
-    "config_sha256": "72c544eec78996dc57ed88f8308d735647644e981ec81f46ce945ee1b027a174",
-    "gguf_sha256": "06b1224edb7eb9b9b797c5d25539b6aa852e6a069fbfdce706760a3135e26cae",
+    "config_sha256": "05bc09964ee47e29c1e926ef01d70978e3d686d102f1ca0324067bead88682ca",
+    "gguf_sha256": "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29",
     "languages": [
       "ru",
-      "en",
-      "kk",
-      "ky",
-      "uz"
+      "en"
     ],
-    "source_repository": "ai-sage/GigaAM-Multilingual",
-    "source_revision": "3905cd51c3ed4e88c8edf33f3302969ba480a327",
-    "weights_sha256": "d6d7bcef5e1b77700c84d669635a88021724fd3b1ae0c408890bccdf3c8d2269"
+    "source_repository": "ai-sage/GigaAM-v4",
+    "source_revision": "180301a192bb45bc2b2ca122e0d4aab24ffe7a96",
+    "tokenizer_sha256": "f547bcb38e071694ef1ddb25d9d40c86b4ab88cd0b16ab9fd52f27dd52c48e39",
+    "weights_sha256": "2c38690c38edbd9dfc2190f1a2dacdcfbea2a692078457fc145a6034c031840a"
   },
   "objc_resource_classes": [],
   "profile": {
-    "activations": "F32",
-    "ctc_projection": "host",
-    "ctc_search": "host",
+    "decoder": "host",
     "encoder": "Metal",
     "frontend": "host",
-    "id": "gigaam-multilingual-large-ctc",
-    "tensor_integrity": "CRC32 per serialized tensor; outer SHA256 pins artifact",
+    "id": "gigaam-v4-e2e-rnnt",
     "version": 1,
-    "weight_storage": "F16",
-    "window_policy": "stock25-v1"
+    "weight_storage": "Q8_0",
+    "window_policy": "zapformer25-v1"
   },
   "schema_version": 1,
   "source": {
     "patches": [
       {
-        "path": "0001-multilingual-research.patch",
-        "sha256": "c9a3d5008c1419725420f94775f185ef471147dccfc076e069d9514d1cadecd2"
+        "path": "0001-isolated-framework.patch",
+        "sha256": "f9309f7c60f4d15db007ae5094ab49da2f15096925d37f9a4f18a9566f1c4870"
       },
       {
-        "path": "0002-supported-profile-and-isolation.patch",
-        "sha256": "a6f91455a1e274c166f9d2e885a12cc7ba5f3960e2fad9349896b4958668dff6"
-      },
-      {
-        "path": "0003-ctc-confidence.patch",
-        "sha256": "5a2d50ab7c0b5bf599241499f61def3c7d404b01c146808bd037042c5b068c63"
+        "path": "0002-v4-evidence.patch",
+        "sha256": "37939162e38fdd936955293f3eb54fd482907cb0621ba0a9b2ca5a7142b65e2d"
       }
     ],
     "upstream": {
-      "archive_sha256": "8de024900d57de3da44f707cbcb5dd2dba4d448b97b3bc05ccd230952a3f6d87",
-      "commit": "1dc22facfc931e2f8adb43924b0e38b9c46f83c7",
+      "archive_sha256": "96cd769dbb60bd38bb7342773c5b86e4648f264a2bc91eee61e5a4e4e2c667f0",
+      "commit": "1690f28829bb5690de013b5b9b9d1c387b373209",
       "repository": "https://github.com/handy-computer/transcribe.cpp"
     }
   },
@@ -159,8 +145,8 @@
     "threads": 4
   },
   "upstream": {
-    "archive_sha256": "8de024900d57de3da44f707cbcb5dd2dba4d448b97b3bc05ccd230952a3f6d87",
-    "commit": "1dc22facfc931e2f8adb43924b0e38b9c46f83c7",
+    "archive_sha256": "96cd769dbb60bd38bb7342773c5b86e4648f264a2bc91eee61e5a4e4e2c667f0",
+    "commit": "1690f28829bb5690de013b5b9b9d1c387b373209",
     "repository": "https://github.com/handy-computer/transcribe.cpp"
   }
 }

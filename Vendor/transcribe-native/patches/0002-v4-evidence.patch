@@ -1,0 +1,136 @@
+--- a/src/arch/gigaam/decoder.h
++++ b/src/arch/gigaam/decoder.h
+@@ -52,7 +52,9 @@
+                                      int                        T_enc,
+                                      int                        max_symbols_per_step,
+                                      std::vector<int> &         out_tokens,
+-                                     std::vector<int> &         out_frames);
++                                     std::vector<int> &         out_frames,
++                                     std::vector<float> &       probabilities,
++                                     transcribe_session *       session);
+ 
+ // CTC greedy decode. `encoded` matches the RNN-T layout
+ // ([T_enc * d_model] T-major). The 1×1 Conv1d head reduces to a
+--- a/src/arch/gigaam/decoder.cpp
++++ b/src/arch/gigaam/decoder.cpp
+@@ -280,13 +280,25 @@
+ //
+ // Returns the emitted token sequence (excluding blanks) and the
+ // per-token encoder frame indices.
++// Span scores omit the output bias, scalar scores already include it.
++static float posterior(const float *row, const float *bias, int count, int best) {
++    const float max_logit = row[best] + (bias ? bias[best] : 0.0f);
++    double sum = 0;
++    for (int i = 0; i < count; ++i) {
++        sum += std::exp((row[i] + (bias ? bias[i] : 0.0f)) - max_logit);
++    }
++    return std::isfinite(sum) && sum >= 1.0 ? static_cast<float>(1.0 / sum) : NAN;
++}
++
+ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
+                                      const GigaamHParams &      hp,
+                                      const float *              encoded,
+                                      int                        T_enc,
+                                      int                        max_symbols_per_step,
+                                      std::vector<int> &         out_tokens,
+-                                     std::vector<int> &         out_frames) {
++                                     std::vector<int> &         out_frames,
++                                     std::vector<float> &       probabilities,
++                                     transcribe_session *       session) {
+     out_tokens.clear();
+     out_frames.clear();
+ 
+@@ -350,6 +362,7 @@
+     int           lookahead     = lookahead_min;
+     int           t             = 0;
+     while (t < T_enc) {
++        if (session->poll_abort()) return TRANSCRIBE_ERR_ABORTED;
+         if (predictor_dirty) {
+             if (fresh) {
+                 std::fill(pred_in.begin(), pred_in.end(), 0.0f);
+@@ -380,6 +393,8 @@
+         // Commit the first token and candidate predictor state at its frame.
+         t += offset;
+         int tok = span_tokens[offset];
++        probabilities.push_back(posterior(span_logits.data() + static_cast<size_t>(offset) * n_class,
++                                          host.joint_out_b.data(), n_class, tok));
+         out_tokens.push_back(tok);
+         out_frames.push_back(t);
+         h_cur           = h_next;
+@@ -404,6 +419,7 @@
+                 break;
+             }
+             // A token commits the candidate state and invalidates the cache.
++            probabilities.push_back(posterior(logits.data(), nullptr, n_class, tok));
+             out_tokens.push_back(tok);
+             out_frames.push_back(t);
+             h_cur           = h_next;
+--- a/src/arch/gigaam/model.cpp
++++ b/src/arch/gigaam/model.cpp
+@@ -24,6 +24,7 @@
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <cmath>
+ #include <cstdint>
+ #include <cstdio>
+ #include <cstring>
+@@ -267,6 +268,16 @@
+         transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "gigaam: encoder graph allocation failed — out of memory.");
+         return TRANSCRIBE_ERR_OOM;
+     }
++    if (gm->plan.primary_kind != BackendKind::Metal) return TRANSCRIBE_ERR_BACKEND;
++    int matmuls = 0;
++    for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
++        auto *node = ggml_graph_node(graph, i);
++        if (node->op != GGML_OP_MUL_MAT) continue;
++        if (ggml_backend_sched_get_tensor_backend(gc->sched, node) != gm->plan.primary)
++            return TRANSCRIBE_ERR_BACKEND;
++        ++matmuls;
++    }
++    if (!matmuls) return TRANSCRIBE_ERR_BACKEND;
+     transcribe::configure_sched_n_threads(gc->sched, gc->n_threads);
+     return TRANSCRIBE_OK;
+ }
+@@ -505,10 +516,11 @@
+ 
+     std::vector<int> tokens;
+     std::vector<int> frames;
++    std::vector<float> probabilities;
+ 
+     if (gm->hparams.head_kind == HeadKind::RNNT) {
+         if (auto st = decode_rnnt_greedy(gm->host_decoder, gm->hparams, encoded, T_enc,
+-                                         /*max_symbols=*/10, tokens, frames);
++                                         /*max_symbols=*/10, tokens, frames, probabilities, gc);
+             st != TRANSCRIBE_OK) {
+             return st;
+         }
+@@ -539,6 +551,7 @@
+     gc->tokens.reserve(tokens.size());
+     for (size_t i = 0; i < tokens.size(); ++i) {
+         transcribe_session::TokenEntry te{};
++        if (!probabilities.empty()) te.p = probabilities[i];
+         te.id    = tokens[i];
+         te.text  = gm->tok.token(tokens[i]);
+         te.t0_ms = static_cast<int64_t>(frames[i]) * 40;
+@@ -564,6 +577,20 @@
+         return TRANSCRIBE_ERR_ABORTED;
+     }
+ 
++    if (n_samples < 320) return TRANSCRIBE_ERR_INVALID_ARG;
++    bool silent = true;
++    for (int i = 0; i < n_samples; ++i) {
++        if (!std::isfinite(pcm[i])) return TRANSCRIBE_ERR_INVALID_ARG;
++        if (pcm[i] != 0.0f) silent = false;
++    }
++    if (silent) {
++        gc->tokens.clear();
++        gc->full_text.clear();
++        gc->raw_text.clear();
++        gc->has_result = true;
++        gc->result_kind = TRANSCRIBE_TIMESTAMPS_TOKEN;
++        return TRANSCRIBE_OK;
++    }
+     transcribe::debug::init();
+ 
+     // Mel acquisition: the family mel (HTK + power=2 + log-clamp +

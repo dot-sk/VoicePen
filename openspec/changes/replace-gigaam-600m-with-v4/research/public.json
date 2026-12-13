@@ -1,0 +1,40 @@
+{
+  "snapshot_id": "transcribe-1690f288",
+  "entries": [
+    {
+      "id": "ru",
+      "audio": "ru.wav",
+      "duration": 4.5,
+      "sha256": "d325bb1879c0edc110b8bb04c8debef74f3575651632183ca249d1002281078e",
+      "input_kind": "public-wav"
+    },
+    {
+      "id": "ru-short",
+      "audio": "ru-short.wav",
+      "duration": 10.98,
+      "sha256": "9c3842abea451bf1254572400e885f7db89677ec0d350057da88c3401c257959",
+      "input_kind": "public-wav"
+    },
+    {
+      "id": "ru-long",
+      "audio": "ru-long.wav",
+      "duration": 33.84,
+      "sha256": "a14d069b1bf932d44592fdbc23bffa733db3288344bbc9c9f6e7c63cd547dd90",
+      "input_kind": "public-wav"
+    },
+    {
+      "id": "jfk",
+      "audio": "jfk.wav",
+      "duration": 11.0,
+      "sha256": "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e",
+      "input_kind": "public-wav"
+    },
+    {
+      "id": "dots",
+      "audio": "dots.wav",
+      "duration": 35.3324375,
+      "sha256": "9ee00cc1b837d6c5c554b3ff491b3c48609849bff875a9d5ae35a57c17fbceeb",
+      "input_kind": "public-wav"
+    }
+  ]
+}

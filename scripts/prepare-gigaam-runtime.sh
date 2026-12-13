@@ -12,7 +12,7 @@ if [[ "$(jq -r .acceptance "$manifest")" != accepted && "${2:-}" != --allow-unac
   exit 65
 fi
 cmp "$manifest" "$pin"
-jq -e '.interface_version == "0.4.0" and .profile.window_policy == "stock25-v1" and .profile.weight_storage == "F16" and .profile.activations == "F32" and .profile.encoder == "Metal" and .target.architecture == "arm64"' "$manifest" >/dev/null
+jq -e '.interface_version == "0.5.2" and .profile.window_policy == "zapformer25-v1" and .profile.weight_storage == "Q8_0" and .profile.id == "gigaam-v4-e2e-rnnt" and .profile.encoder == "Metal" and .target.architecture == "arm64"' "$manifest" >/dev/null
 while IFS=$'\t' read -r relative digest; do
   case "$relative" in /*|*..*) printf 'Unsafe package path\n' >&2; exit 65;; esac
   actual="$(shasum -a 256 "$package_root/$relative" | awk '{print $1}')"

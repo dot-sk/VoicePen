@@ -34,11 +34,11 @@ nonisolated struct RecognitionCapabilities: Equatable, Sendable {
     }
 
     func effectiveDecoding(_ saved: LocalDecodingProfile) -> String {
-        configurableDecoding ? saved.rawValue : (fixedLanguageCode == "en" ? "greedy-rnnt" : "greedy-ctc")
+        configurableDecoding ? saved.rawValue : "greedy-rnnt"
     }
 
     var fixedRecognitionDescription: String {
-        fixedLanguageCode == "en" ? "English only, greedy RNNT" : "Automatic multilingual, greedy CTC"
+        fixedLanguageCode == "en" ? "English only, greedy RNNT" : "Automatic Russian and English, greedy RNN-T"
     }
 
     func effectiveProfile(_ saved: LocalDecodingProfile) -> LocalDecodingProfile {

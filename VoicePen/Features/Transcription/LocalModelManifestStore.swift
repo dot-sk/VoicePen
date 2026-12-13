@@ -68,6 +68,14 @@ final class LocalModelManifestStore {
 
     private func isAllowedAsset(_ remoteFile: ModelAssetRemoteFile?, model: ModelManifestModel) -> Bool {
         guard let url = remoteFile?.url else { return false }
+        if model.backendKind == .gigaAM, url.host == "huggingface.co" {
+            let components = url.pathComponents
+            return url.scheme == "https" && components.count == 6
+                && components[1] == "handy-computer" && components[2] == "gigaam-v4-e2e-rnnt-gguf"
+                && components[3] == "resolve" && components[4].count == 40
+                && components[4].allSatisfy { $0.isHexDigit && !$0.isUppercase }
+                && components[5] == model.localArtifactFileName
+        }
         if model.backendKind == .nemotron {
             let components = url.pathComponents
             guard url.scheme == "https", url.host == "huggingface.co", components.count > 6,

@@ -68,31 +68,28 @@
       "companionArtifacts": []
     },
     {
-      "id": "gigaam-multilingual-600m-f16",
-      "displayName": "GigaAM Multilingual 600M F16",
-      "version": "multilingual-600m-f16-stock25-v1",
-      "sizeLabel": "1.17 GB",
-      "sourceRepo": "ai-sage/GigaAM-Multilingual",
+      "id": "gigaam-v4-e2e-rnnt-q8_0",
+      "displayName": "GigaAM v4 E2E RNN-T",
+      "version": "v4-e2e-rnnt-q8_0-v1",
+      "sizeLabel": "255 MB",
+      "sourceRepo": "ai-sage/GigaAM-v4",
       "sourceKind": "GigaAM transcribe.cpp GGUF",
       "backend": "gigaAM",
-      "isQuantized": false,
+      "isQuantized": true,
       "supportedLanguageCodes": [
         "ru",
-        "en",
-        "kk",
-        "ky",
-        "uz"
+        "en"
       ],
-      "description": "Automatic multilingual recognition with greedy CTC. Text only; requires Apple Silicon and Metal.",
-      "downloadURL": "https://github.com/dot-sk/VoicePen/releases/download/model-assets-gigaam-600m-f16-v1/gigaam-600m-F16.gguf",
-      "artifactFileName": "gigaam-600m-F16.gguf",
-      "byteSize": 1172222176,
-      "sha256": "06b1224edb7eb9b9b797c5d25539b6aa852e6a069fbfdce706760a3135e26cae",
+      "description": "Automatic Russian and English recognition with greedy RNN-T. Requires Apple Silicon and Metal.",
+      "downloadURL": "https://huggingface.co/handy-computer/gigaam-v4-e2e-rnnt-gguf/resolve/442d9ac7b0e71f6db48ad8021600a51bf48509c8/gigaam-v4-e2e-rnnt-Q8_0.gguf",
+      "artifactFileName": "gigaam-v4-e2e-rnnt-Q8_0.gguf",
+      "byteSize": 255076352,
+      "sha256": "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29",
       "capabilities": {
-        "timestamps": false
+        "timestamps": true
       },
       "companionArtifacts": [],
-      "runtimePackageID": "voicepen-gigaam-600m-0.1.0-candidate.3"
+      "runtimePackageID": "voicepen-gigaam-v4-1"
     },
     {
       "id": "nemotron-speech-english-0.6b",

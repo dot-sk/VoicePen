@@ -24,7 +24,7 @@ class PackageTests(unittest.TestCase):
     def test_checksum_missing_resource_and_interface_fail_closed(self):
         with tempfile.TemporaryDirectory() as temp:
             r=Path(temp);(r/'kernels').write_text('embedded mock');(r/'license').write_text('MIT')
-            m={'schema_version':1,'interface_version':'0.4.0','target':{'deployment_target':'15.0'},'licenses':['license'],'files':files(r)}
+            m={'schema_version':1,'interface_version':'0.5.2','target':{'deployment_target':'15.0'},'licenses':['license'],'files':files(r)}
             (r/'manifest.json').write_text(json.dumps(m));verify(r)
             (r/'extra').mkdir();(r/'extra/manifest.json').write_text('{}')
             with self.assertRaises(ValueError):verify(r)
@@ -43,7 +43,7 @@ class UpdateGateTests(unittest.TestCase):
         from prepare import sha256
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);(root/'license').write_text('MIT')
-            manifest={'schema_version':1,'candidate':'synthetic','interface_version':'0.4.0','target':{'deployment_target':'15.0'},'licenses':['license'],'files':files(root)}
+            manifest={'schema_version':1,'candidate':'synthetic','interface_version':'0.5.2','target':{'deployment_target':'15.0'},'licenses':['license'],'files':files(root)}
             (root/'manifest.json').write_text(json.dumps(manifest))
             with self.assertRaises(ValueError):validate(root,{})
             report=root.parent/(root.name+'-report.json')

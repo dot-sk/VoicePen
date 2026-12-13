@@ -13,7 +13,7 @@ nonisolated enum GigaAMError: LocalizedError, Equatable, Sendable {
 
     var errorDescription: String? {
         switch self {
-        case .unsupportedOptions: "GigaAM supports automatic language, greedy CTC and optional Meeting timing."
+        case .unsupportedOptions: "GigaAM v4 supports automatic Russian and English recognition, greedy RNN-T decoding and optional Meeting timing."
         case .incompatibleModel: "GigaAM model metadata does not match the packaged runtime."
         case let .nativeStatus(status): "GigaAM failed with native status \(status)."
         case .metalUnavailable: "GigaAM requires its packaged Metal encoder."
@@ -95,7 +95,7 @@ actor GigaAMTranscriptionClient: WhisperCppTranscribing {
     }
 
     func prepareTranscription(model: ModelManifestModel, decodingProfile: LocalDecodingProfile) async throws -> PreparedTranscription {
-        guard model.backendKind == .gigaAM, !model.supportsTimestamps else { throw GigaAMError.incompatibleModel }
+        guard model.backendKind == .gigaAM, model.supportsTimestamps else { throw GigaAMError.incompatibleModel }
         guard decodingProfile == .standard else { throw GigaAMError.unsupportedOptions }
         let key = identity(model)
         inactive.remove(key)

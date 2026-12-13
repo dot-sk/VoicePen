@@ -25,6 +25,13 @@ final class GigaAMHostedIntegrationTests: XCTestCase {
         XCTAssertEqual(controller.settingsStore.selectedModelId, model.id)
         XCTAssertEqual(controller.selectedModel.remoteFile, model.remoteFile)
         XCTAssertNotNil(model.remoteFile)
+        XCTAssertEqual(model.id, "gigaam-v4-e2e-rnnt-q8_0")
+        XCTAssertEqual(model.localArtifactFileName, "gigaam-v4-e2e-rnnt-Q8_0.gguf")
+        XCTAssertEqual(model.runtimePackageID, "voicepen-gigaam-v4-1")
+        XCTAssertEqual(model.sha256, "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29")
+        XCTAssertEqual(model.byteSize, 255_076_352)
+        XCTAssertEqual(Set(model.supportedLanguageCodes), ["ru", "en"])
+        XCTAssertTrue(model.supportsTimestamps)
         XCTAssertEqual(controller.recognitionCapabilities, .gigaAM)
         XCTAssertEqual(manifest.recommendedModel.backendKind, .whisperCpp)
     }
@@ -36,7 +43,7 @@ final class GigaAMHostedIntegrationTests: XCTestCase {
         model.backend = "gigaAM"
         model.companionArtifacts = []
         model.byteSize = 4
-        model.capabilities = ModelManifestModelCapabilities(timestamps: false)
+        model.capabilities = ModelManifestModelCapabilities(timestamps: true)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("voicepen-hosted-install-\(UUID().uuidString)")
         let paths = AppPaths(applicationSupportDirectory: root)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -80,26 +87,45 @@ final class GigaAMHostedIntegrationTests: XCTestCase {
         try FileManager.default.linkItem(at: URL(fileURLWithPath: config.gigaAMModel), to: paths.userModelFile(for: giga.id, fileName: giga.localArtifactFileName))
         try JSONEncoder().encode(GigaAMInstallationIdentity(model: giga)).write(to: paths.userModelCompletionMarker(for: giga.id))
         let request = TranscriptionRequest(audioURL: URL(fileURLWithPath: config.audio), glossaryPrompt: "", language: "auto")
-        var gigaOutputs: [String] = []
+        let timedRequest = TranscriptionRequest(audioURL: request.audioURL, glossaryPrompt: "", language: "auto", options: [.timestamps])
+        var gigaOutputs: [TranscriptionClientResult] = []
         var whisperOutputs: [String] = []
         for gigaFirst in [true, false] {
             let adapter = GigaAMTranscriptionClient(paths: paths)
             if gigaFirst {
-                gigaOutputs.append(try await adapter.transcribe(request, model: giga, decodingProfile: .standard).text)
+                gigaOutputs.append(try await adapter.transcribe(timedRequest, model: giga, decodingProfile: .standard))
                 let whisper = try await Task.detached { try WhisperCppContext(modelPath: config.whisperModel) }.value
                 whisperOutputs.append(try await whisper.transcribe(request, decodingProfile: .standard, voiceActivityDetectionModelPath: nil).text)
             } else {
                 let whisper = try await Task.detached { try WhisperCppContext(modelPath: config.whisperModel) }.value
                 whisperOutputs.append(try await whisper.transcribe(request, decodingProfile: .standard, voiceActivityDetectionModelPath: nil).text)
-                gigaOutputs.append(try await adapter.transcribe(request, model: giga, decodingProfile: .standard).text)
+                gigaOutputs.append(try await adapter.transcribe(timedRequest, model: giga, decodingProfile: .standard))
             }
+            let timed = try XCTUnwrap(gigaOutputs.last)
+            let untimed = try await adapter.transcribe(request, model: giga, decodingProfile: .standard)
+            XCTAssertEqual(untimed.text, timed.text)
+            XCTAssertTrue(untimed.segments.isEmpty)
+            let confidence = try XCTUnwrap(untimed.confidence)
+            XCTAssertEqual(confidence, timed.confidence)
+            let scoredWords = confidence.validatedWords(in: untimed.text)
+            XCTAssertFalse(scoredWords.isEmpty)
+            XCTAssertTrue(scoredWords.contains { $0.probability > 0 && $0.probability < 1 })
+
+            let diagnostics = try XCTUnwrap(timed.executionDiagnostics)
+            XCTAssertEqual(diagnostics.packageID, giga.runtimePackageID)
+            XCTAssertTrue(diagnostics.nativeBackend.hasPrefix("MTL"))
+            let words = timed.segments.flatMap(\.words)
+            XCTAssertFalse(words.isEmpty)
+            XCTAssertTrue(words.allSatisfy { $0.endTime >= $0.startTime && $0.endTime <= Double(diagnostics.inputSampleCount) / 16_000 + 0.04 })
+            XCTAssertEqual(words.map(\.startTime), words.map(\.startTime).sorted())
+            XCTAssertTrue(words.contains { $0.endTime > $0.startTime })
             await adapter.releaseResources(except: nil)
         }
         XCTAssertEqual(gigaOutputs.count, 2)
-        XCTAssertEqual(gigaOutputs.first, gigaOutputs.last)
-        XCTAssertFalse(gigaOutputs[0].isEmpty)
+        XCTAssertEqual(gigaOutputs.first?.text, gigaOutputs.last?.text)
+        XCTAssertEqual(gigaOutputs.first?.segments, gigaOutputs.last?.segments)
         XCTAssertEqual(whisperOutputs.first, whisperOutputs.last)
-        XCTAssertFalse(whisperOutputs[0].isEmpty)
+        XCTAssertFalse(try XCTUnwrap(whisperOutputs.first).isEmpty)
     }
 
     private struct Configuration: Decodable, Sendable {

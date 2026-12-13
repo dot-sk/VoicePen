@@ -39,63 +39,8 @@ The publisher requires that matching model acceptance before creating a release;
 separate distribution status does not authorize or block publication of these
 model-only assets. User authorization is still required before `--publish`.
 
-## Commands
+## Historical verification
 
-Local inputs already exist at
-`.local/asr-quality/gigaam-app-publication-inputs-v3/`.
-The original plan is `gigaam-publication-plan.json`; its preparation entry has
-no download URL. `verified-model-manifest-entry.json` and
-`publication-receipt.json` record the completed public readback.
-
-```sh
-bash scripts/publish-model-assets.sh --gigaam \
-  .local/asr-quality/gigaam-app-publication-inputs-v3 --dry-run
-```
-
-The authorized first-publication command was:
-
-```sh
-bash scripts/publish-model-assets.sh --gigaam \
-  .local/asr-quality/gigaam-app-publication-inputs-v3 --publish
-```
-
-The command refuses any existing release or tag, creates a fresh draft, uploads
-only the two named files without clobber, checks remote sizes and publishes as
-non-latest. Draft lookup and publication use the numeric release ID because
-GitHub's tag lookup can return 404 for a draft. It then downloads both assets from their public HTTPS release URLs
-and checks their full size and SHA-256. Only after both checks does it write
-`verified-model-manifest-entry.json` and `publication-receipt.json` locally.
-It never edits the bundled manifest. A failed upload leaves a draft for review;
-the publisher will not replace that draft automatically.
-
-If publication succeeded but public readback failed, retry without remote
-mutation:
-
-```sh
-bash scripts/publish-model-assets.sh --gigaam \
-  .local/asr-quality/gigaam-app-publication-inputs-v3 --verify-only
-```
-
-Only the resulting verified entry may be used to activate the bundled GigaAM
-download. The expected future model coordinate is
-`https://github.com/dot-sk/VoicePen/releases/download/model-assets-gigaam-600m-f16-v1/gigaam-600m-F16.gguf`;
-it is published and passed public readback. Do not rerun `--publish` for this
-immutable tag; use `--verify-only` to repeat readback.
-
-## Local verification
-
-- Full local byte-size/SHA verification and offline publisher dry-run passed.
-- ZIP license membership/hashes and repeat-build determinism passed.
-- Isolated gh/curl doubles verified legacy-tag refusal, existing-release
-  protection without mutation, unaccepted-model refusal, failed-readback suppression, successful
-  readback/schema generation and stale receipt cleanup. These simulations
-  performed no network writes and do not substitute for actual public readback.
-- Re-run those checks with
-  `uv --native-tls run --no-project --python 3.13 python Tools/GigaAMIntegration/check_publication.py ASSETS_DIR`.
-- Shell syntax, strict OpenSpec validation and `git diff --check` passed.
-- Actual publication initially stopped at a draft-by-tag 404 after both files
-  had uploaded. The same draft was verified by ID and published without a
-  duplicate release. A regression fixture now covers that behavior and refusal
-  to modify an existing draft. Public readback exited successfully; logs are
-  `/private/tmp/gigaam-publication-20261019.log` and
-  `/private/tmp/gigaam-public-readback-20261019.log`.
+The publication and readback described above were checked at the target commit.
+The final readback verified both public files after publication by numeric release
+ID. Current preparation and publication tooling targets [GigaAM v4](GIGAAM-V4.md).
