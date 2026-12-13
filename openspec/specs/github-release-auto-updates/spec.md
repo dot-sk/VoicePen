@@ -7,11 +7,7 @@ archives. Users who already installed the app must manually download and replace
 the application for each update, which makes Friends & Family updates slow and
 error-prone.
 
-## Requirements
-
-### Requirement: GitHub Release Auto Updates
-
-VoicePen SHALL preserve the behavior contract for this capability.
+## Scope
 
 VoicePen shall provide a macOS app update flow backed by GitHub Releases. A user
 running an update-enabled build can choose to check for updates from the app UI,
@@ -31,6 +27,12 @@ Release publishing shall produce the downloadable app archive and publish the
 update feed to the repository's GitHub Pages site at a stable HTTPS URL. The app
 shall only offer updates whose archive is authenticated by the configured
 update-signing material.
+
+## Requirements
+
+### Requirement: GitHub Release Auto Updates
+
+VoicePen SHALL use Sparkle to check for authenticated GitHub releases and respect user preferences for update checks and installation.
 
 #### Scenario: User opens the VoicePen menu or app commands in an update-enabled build
 

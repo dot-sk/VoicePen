@@ -8,15 +8,7 @@ Developers need VoicePen to turn spoken technical intent into predictable text o
 
 ### Requirement: Developer Mode And User TOML Config
 
-VoicePen SHALL preserve the behavior contract for this capability.
-
-VoicePen defaults to plain dictation. When the Modes feature flag is enabled,
-VoicePen reads a single user-editable TOML file at `~/.voicepen/config.toml`,
-creates it from a bundled default when missing, applies configured aliases before
-command matching, and processes terminal commands from explicit trigger
-allowlists. The config is reloaded for each dictation. The UI labels the
-developer text mode as Writing Code while preserving the TOML value `developer`,
-and automatic mode classifies the active app as terminal, developer, or plain.
+VoicePen SHALL default to plain dictation. With Modes enabled, it SHALL create ~/.voicepen/config.toml from bundled defaults if missing, reload this single user-editable file for each dictation, apply aliases before matching and restrict terminal commands to explicit trigger allowlists. Writing Code retains the TOML value `developer`. Automatic mode classifies the active app as terminal, developer or plain.
 
 #### Scenario: ~/.voicepen/config.toml is missing
 

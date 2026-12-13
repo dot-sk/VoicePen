@@ -7,11 +7,7 @@ features. The provider layer must not be coupled to developer-mode command
 semantics because future uses may include dictionary assistance, diagnostics,
 or other structured tasks.
 
-## Requirements
-
-### Requirement: Structured LLM Provider Layer
-
-VoicePen SHALL preserve the behavior contract for this capability.
+## Scope
 
 VoicePen provides a standalone LLM feature that sends structured JSON prompts to
 the configured provider and returns model text or typed errors. The layer owns
@@ -24,6 +20,12 @@ rendering.
 Developer-mode intent parsing is one consumer of this LLM feature. Future
 features may reuse the same provider routing without importing developer-mode
 prompt or registry logic.
+
+## Requirements
+
+### Requirement: Structured LLM Provider Layer
+
+The provider layer SHALL use TOML settings to send structured JSON prompts, enforce timeouts, redact secrets and return model text or typed errors independently of intent parsing.
 
 #### Scenario: [llm].provider is absent
 

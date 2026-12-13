@@ -6,11 +6,7 @@ VoicePen has multiple saved-text screens that need the same reading workflow:
 find a saved transcript, inspect the main text, and use domain-specific actions
 without duplicating layout, search, grouping, and read-only text behavior.
 
-## Requirements
-
-### Requirement: Shared Transcript Workspace
-
-VoicePen SHALL preserve the behavior contract for this capability.
+## Scope
 
 VoicePen provides a reusable transcript workspace for screens that display saved
 transcription-derived text. The workspace is domain-agnostic: it owns the shared
@@ -35,6 +31,12 @@ The center text surface is selectable, copyable, read-only, monospaced, and
 shows line count, character count, and stable copied feedback. If text is
 selected, standard selected-text copy behavior takes priority over a full-text
 copy action.
+
+## Requirements
+
+### Requirement: Shared Transcript Workspace
+
+VoicePen SHALL provide a shared workspace with independently scrolling panes, search, selectable read-only text and a collapsible metadata sidebar. Each screen supplies its data and actions.
 
 #### Scenario: Screen adopts the shared transcript workspace
 

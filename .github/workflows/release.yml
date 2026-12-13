@@ -27,7 +27,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Select Xcode
         run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
@@ -106,7 +106,7 @@ jobs:
 
       - name: Download validated release candidate
         if: steps.candidate.outputs.found == 'true'
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v8
         with:
           name: ${{ steps.candidate.outputs.name }}
           path: /private/tmp/VoicePenReleaseCandidate
@@ -177,7 +177,7 @@ jobs:
         run: make package CODESIGN_IDENTITY="$MACOS_SIGNING_IDENTITY"
 
       - name: Upload workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: VoicePen-macOS-unsigned
           path: /private/tmp/VoicePenDerivedData/Package/VoicePen-macOS-unsigned.zip
@@ -185,7 +185,7 @@ jobs:
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: /private/tmp/VoicePenDerivedData/Package/VoicePen-macOS-unsigned.zip
           prerelease: true
@@ -206,14 +206,14 @@ jobs:
 
       - name: Upload GitHub Pages artifact
         if: startsWith(github.ref, 'refs/tags/')
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: public
 
       - name: Deploy GitHub Pages appcast
         if: startsWith(github.ref, 'refs/tags/')
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
 
       - name: Delete release signing keychain
         if: always()
