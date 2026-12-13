@@ -115,11 +115,8 @@ nonisolated struct ModelManifestModel: Codable, Equatable, Identifiable, Sendabl
     }
 
     func isInstalled(paths: AppPaths) -> Bool {
-        if backendKind == .gigaAM {
-            return GigaAMInstallationIdentity(model: self).isInstalled(paths: paths, model: self)
-        }
-        if backendKind == .nemotron {
-            return NemotronInstallationIdentity(model: self).isInstalled(paths: paths)
+        if backendKind == .gigaAM || backendKind == .nemotron {
+            return TranscribeInstallationIdentity(model: self).isInstalled(paths: paths, model: self)
         }
         return paths.existingModelFile(for: id, fileName: localArtifactFileName) != nil
             && requiredCompanionArtifacts.allSatisfy { artifact in

@@ -1,0 +1,12 @@
+Licensed by NVIDIA Corporation under the NVIDIA Open Model License
+
+VoicePen uses the Q8_0 conversion of NVIDIA Nemotron Speech Streaming EN 0.6B.
+Original model https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b
+Original checkpoint revision ef3bf40, as identified by the conversion card.
+Conversion https://huggingface.co/handy-computer/nemotron-speech-streaming-en-0.6b-gguf
+Conversion revision 7df420cc3fb915a3b334560dac712af44fc41ef5
+Runtime https://github.com/handy-computer/transcribe.cpp
+Runtime revision 1690f28829bb5690de013b5b9b9d1c387b373209 with VoicePen isolation patches.
+
+The model is converted to GGUF with Q8_0 quantization. No additional training or fine-tuning is performed by VoicePen.
+See LICENSE for NVIDIA model terms and the runtime notices for separately licensed implementation components.

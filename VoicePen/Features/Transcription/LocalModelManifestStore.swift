@@ -67,25 +67,18 @@ final class LocalModelManifestStore {
     }
 
     private func isAllowedAsset(_ remoteFile: ModelAssetRemoteFile?, model: ModelManifestModel) -> Bool {
-        guard let url = remoteFile?.url else { return false }
-        if model.backendKind == .gigaAM, url.host == "huggingface.co" {
-            let components = url.pathComponents
-            return url.scheme == "https" && components.count == 6
-                && components[1] == "handy-computer" && components[2] == "gigaam-v4-e2e-rnnt-gguf"
-                && components[3] == "resolve" && components[4].count == 40
-                && components[4].allSatisfy { $0.isHexDigit && !$0.isUppercase }
-                && components[5] == model.localArtifactFileName
-        }
-        if model.backendKind == .nemotron {
-            let components = url.pathComponents
-            guard url.scheme == "https", url.host == "huggingface.co", components.count > 6,
-                components[1] == "FluidInference", components[2] == "nemotron-speech-streaming-en-0.6b-coreml",
-                components[3] == "resolve", components[4].count == 40,
-                components[4].allSatisfy({ $0.isHexDigit && !$0.isUppercase }),
-                components[5] == "nemotron_coreml_2240ms",
-                let mainURL = model.remoteFile?.url
+        if model.backendKind == .nemotron || model.id == TranscribeModelProfile.nemotronModelID {
+            guard let profile = try? TranscribeModelProfile(model: model),
+                (try? profile.validateIdentity(model)) != nil
             else { return false }
-            return Array(components.prefix(6)) == Array(mainURL.pathComponents.prefix(6))
+            guard let url = remoteFile?.url else { return false }
+            let release = "https://github.com/dot-sk/VoicePen/releases/download/model-assets-nemotron-speech-streaming-en-0-6b-q8-0-v1"
+            return url.absoluteString == "\(release)/\(TranscribeModelProfile.nemotronFileName)"
+        }
+        guard let url = remoteFile?.url else { return false }
+        if model.backendKind == .gigaAM {
+            let release = "https://github.com/dot-sk/VoicePen/releases/download/model-assets-gigaam-v4-e2e-rnnt-q8-0-v1"
+            return url.absoluteString == "\(release)/gigaam-v4-e2e-rnnt-Q8_0.gguf" && url.lastPathComponent == model.localArtifactFileName
         }
         return url.scheme == "https"
             && url.host == "github.com"

@@ -53,6 +53,8 @@ let package = Package(
             ],
             resources: [
                 .process("Resources/model-manifest.json"),
+                .copy("Resources/Nemotron-License.txt"),
+                .copy("Resources/Nemotron-Notice.txt"),
                 .process("Resources/default-config.toml"),
                 .copy("Resources/ggml-silero-v6.2.0.bin"),
                 .copy("Resources/rnnoise-model-v0.2.bin")

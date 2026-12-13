@@ -6,6 +6,8 @@ nonisolated struct VoiceTranscriptionModelMetadata: Codable, Equatable, Sendable
     var backend: String
     var version: String
     var appVersion: String?
+    var detectedLanguage: String?
+    var recognitionLanguage: String?
 
     static let unknown = VoiceTranscriptionModelMetadata(
         modelId: "Unknown",
@@ -62,13 +64,9 @@ nonisolated struct VoiceTranscriptionModelMetadata: Codable, Equatable, Sendable
     }
 
     func withAppVersion(_ appVersion: String) -> VoiceTranscriptionModelMetadata {
-        VoiceTranscriptionModelMetadata(
-            modelId: modelId,
-            displayName: displayName,
-            backend: backend,
-            version: version,
-            appVersion: appVersion
-        )
+        var copy = self
+        copy.appVersion = Self.normalizedAppVersion(appVersion)
+        return copy
     }
 
     private static func normalizedAppVersion(_ appVersion: String?) -> String? {

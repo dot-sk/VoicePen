@@ -1,0 +1,26 @@
+{
+  "nativePackageManifestSHA256": "aa84e520cacc6eabe13d6e298a4f3471e9bb2e37b4d6715867e4a31a1e96779d",
+  "profiles": {
+    "gigaam-v4-e2e-rnnt-q8_0": {
+      "languages": [
+        "ru",
+        "en"
+      ],
+      "timing": true,
+      "variant": "gigaam-v4-e2e-rnnt"
+    },
+    "nemotron-speech-english-0.6b": {
+      "artifactBytes": 729650176,
+      "artifactSHA256": "90d8c89714cd31efc88be62a40c6b2bea57e0cc2063af1ffe2c28f1a228ca110",
+      "languages": [
+        "en"
+      ],
+      "timing": false,
+      "upstreamRevision": "7df420cc3fb915a3b334560dac712af44fc41ef5",
+      "variant": "nemotron-speech-streaming-en-0.6b"
+    }
+  },
+  "runtimePackageID": "voicepen-gigaam-v4-1",
+  "runtimeSHA256": "fc2edcbae43fb115f46022cdc4afa577aedca262da341ffc5596cf63b21d0da9",
+  "schemaVersion": 1
+}

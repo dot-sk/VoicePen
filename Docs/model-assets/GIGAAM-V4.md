@@ -9,11 +9,13 @@ VoicePen's v4 profile uses the Q8_0 conversion of the official
 | Artifact | Bytes | SHA-256 |
 |---|---:|---|
 | `gigaam-v4-e2e-rnnt-Q8_0.gguf` | 255,076,352 | `debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29` |
+| `gigaam-v4-e2e-rnnt-Q8_0-notices.zip` | 7,665 | `307c718112c7c881d2fdeb3830060d86160c2005d001c617736c8700671f3543` |
 
-The bundled manifest pins the [upstream GGUF download](https://huggingface.co/handy-computer/gigaam-v4-e2e-rnnt-gguf/resolve/442d9ac7b0e71f6db48ad8021600a51bf48509c8/gigaam-v4-e2e-rnnt-Q8_0.gguf)
-and checks it against the identity above.
+The bundled manifest uses the [VoicePen GitHub release](https://github.com/dot-sk/VoicePen/releases/tag/model-assets-gigaam-v4-e2e-rnnt-q8-0-v1). Installation verifies model size and SHA-256 without contacting Hugging Face. The local conversion matched the [upstream GGUF](https://huggingface.co/handy-computer/gigaam-v4-e2e-rnnt-gguf/resolve/442d9ac7b0e71f6db48ad8021600a51bf48509c8/gigaam-v4-e2e-rnnt-Q8_0.gguf) byte for byte.
 
-## Optional first-party publication
+On 2026-12-13 the model and notices were published with explicit approval before application acceptance, with GitHub release immutability disabled. Anonymous readback verified both files against the hashes above. The existing tag is occupied. Future publications require a fresh version and the standard checks below.
+
+## Reproduce the original publication inputs
 
 Prepare the assets in a new directory using the v4 runtime package:
 
@@ -25,12 +27,14 @@ bash scripts/publish-model-assets.sh --gigaam "$assets" --dry-run
 python3 -B Tools/GigaAMIntegration/check_publication.py "$assets" Vendor/transcribe.spm/Artifacts
 ```
 
-The plan names a new non-latest release under `dot-sk/VoicePen` at
+The original plan named a non-latest release under `dot-sk/VoicePen` at
 `model-assets-gigaam-v4-e2e-rnnt-q8-0-v1`. Its target commit comes from
 the checkout's HEAD at preparation time. The two release assets are the GGUF
 and a deterministic notices ZIP with the license files, source revisions, model
 profile and SHA-256 recorded by the runtime package. The prepared manifest
 entry carries a null download URL.
+
+## Standard publication policy
 
 Publication requires explicit release authorization and the reviewed v4 report
 identified by `GIGAAM_MODEL_ACCEPTANCE_REPORT`. The publisher checks that the

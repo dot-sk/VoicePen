@@ -35,35 +35,6 @@ It compares all postprocessed turns against frozen whole-buffer results on both
 local meetings, repeats inference, and verifies cancellation followed by reset
 and retry. These references verify integration parity, not human-labeled DER.
 
-## English Nemotron ASR
+## English recognition
 
-`NemotronFileContext` reuses the same pinned FluidAudio dependency for final-only
-English recognition of prepared 16 kHz mono files. The application client
-serializes complete requests, including model loading and decoder reset. Capture,
-preprocessing, verified downloads, cancellation and resource leases remain owned
-by VoicePen. No live transcript callback or upstream auto-download runs in this
-adapter. The Core ML compute policy is CPU plus Neural Engine; this is a policy,
-not a measurement of per-operation placement.
-
-The 2240 ms tier comes from `FluidInference/nemotron-speech-streaming-en-0.6b-coreml`
-revision `e673531caa6d25ab7baf5a8c14c9b99ba1551838`. Its immutable file URLs,
-sizes and SHA-256 digests are recorded in the bundled model manifest. The
-compatible 0.17.7 installation marker remains valid for the identical revision
-and artifact list, preserving installed weights across the runtime update.
-The adapter loads the existing encoder locally. It does not download the newer
-encoder-v2 or claim the performance gains associated with those new weights. The
-conversion identifies NVIDIA's `nemotron-speech-streaming-en-0.6b` as its base
-model and uses the NVIDIA Open Model License:
-
-- https://huggingface.co/FluidInference/nemotron-speech-streaming-en-0.6b-coreml/tree/e673531caa6d25ab7baf5a8c14c9b99ba1551838
-- https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b
-- https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/
-
-Optional native smoke coverage uses public JFK speech from whisper.cpp and does
-not establish quality on personal recordings:
-
-```sh
-VOICEPEN_NEMOTRON_ENGLISH_MODEL_DIR=/path/to/verified/nemotron_coreml_2240ms \
-VOICEPEN_NEMOTRON_ENGLISH_AUDIO=/path/to/jfk.wav \
-  make test TEST_FILTER=NemotronNativeTests
-```
+English ASR uses the application's shared transcribe.cpp service. This package remains responsible for Nemotron offline speaker diarization. See [ADR-0016](../../Docs/adr/2026-12-13-nemotron-english-ggml.md).

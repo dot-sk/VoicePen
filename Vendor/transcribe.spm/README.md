@@ -9,3 +9,5 @@ bash scripts/prepare-gigaam-runtime.sh .local/asr-quality/v4-probe/package --all
 ```
 
 The script verifies the exact candidate manifest before replacing artifacts. See [native rebuild](../transcribe-native/README.md) and [integration evidence](../../Docs/gigaam-integration.md).
+
+The same isolated binary also serves Nemotron English Q8_0 through the offline API. `asr-profiles.json` binds both application profiles to the native package and binary hashes. GigaAM retains its bilingual windows and timing policy. Nemotron stays English-only with final text. See [the English model asset guide](../../Docs/model-assets/NEMOTRON-ENGLISH.md).

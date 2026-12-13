@@ -199,7 +199,7 @@ final class DictationPipeline {
         )
 
         await overlay.update(.transcribing(stage: .loadingModel, progress: nil))
-        let prepared = try await measure { try await transcriber.prepareTranscription() }
+        let prepared = try await measure { try await transcriber.prepareDictation(audioURL: recording.url) }
         try Task.checkCancellation()
 
         return try await AsyncOperationTimeout.run(
@@ -247,7 +247,7 @@ final class DictationPipeline {
 
         try Task.checkCancellation()
         let capabilities = preparedTranscription.capabilities
-        let language = capabilities.effectiveLanguage(TranscriptionLanguageResolver.resolve(languageProvider()))
+        let language = capabilities.effectiveLanguage(TranscriptionLanguageResolver.resolve(preparedTranscription.dictationLanguage ?? languageProvider()))
         let glossary = capabilities.decoderPrompt ? try glossaryPrompt(language: language) : ""
         let termNormalizer = dictionaryStore.makeNormalizer()
         return try await processPreparedTranscription(
