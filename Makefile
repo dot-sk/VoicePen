@@ -3,11 +3,19 @@ SHELL := /bin/bash
 PROJECT := VoicePen.xcodeproj
 SCHEME := VoicePen
 DESTINATION := platform=macOS
-DERIVED_DATA := /private/tmp/VoicePenDerivedData
+override ISOLATED_DATA := /private/tmp/VoicePenDerivedData
 DEVELOPER_DIR ?= /Applications/Xcode.app/Contents/Developer
 MACOS_SDKROOT ?= $(shell DEVELOPER_DIR="$(DEVELOPER_DIR)" xcrun --sdk macosx --show-sdk-path)
 CONFIGURATION ?= Debug
-APP := $(DERIVED_DATA)/Build/Products/Debug/VoicePen.app
+ISOLATED_BUILD := $(filter-out Debug,$(CONFIGURATION)) $(filter-out false 0,$(CI)) $(DERIVED_DATA)
+ifneq ($(strip $(ISOLATED_BUILD)),)
+XCODEBUILD_DATA = -derivedDataPath "$(DERIVED_DATA)"
+XCODEBUILD_SIGNING = $(XCODEBUILD_CI_SIGNING)
+endif
+DERIVED_DATA ?= $(ISOLATED_DATA)
+ifeq ($(strip $(DERIVED_DATA)),)
+$(error DERIVED_DATA must be a non-empty path)
+endif
 PACKAGE_CONFIGURATION := Release
 PACKAGE_DIR := $(DERIVED_DATA)/Package
 PACKAGE_ZIP := $(PACKAGE_DIR)/VoicePen-macOS-unsigned.zip
@@ -15,6 +23,9 @@ APPCAST_DIR := $(DERIVED_DATA)/Appcast
 APPCAST_FILE := $(APPCAST_DIR)/appcast.xml
 XCODEBUILD_CI_SIGNING := CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
 XCODEBUILD_RELEASE_SIZE_SETTINGS := $(if $(filter Release,$(CONFIGURATION)),CLANG_COVERAGE_MAPPING=NO,)
+XCODEBUILD_OPTIONS := -project "$(PROJECT)" -scheme "$(SCHEME)" \
+	-configuration "$(CONFIGURATION)" -destination "$(DESTINATION)" \
+	$(XCODEBUILD_DATA) $(XCODEBUILD_RELEASE_SIZE_SETTINGS) $(XCODEBUILD_SIGNING)
 CODESIGN_IDENTITY ?= -
 CODESIGN_FLAGS ?= --force --deep --strict
 FORMAT_PATHS := Package.swift VoicePen VoicePenTests VoicePenIntegrationTests VoicePenUITests
@@ -33,7 +44,7 @@ INTEGRATION_TEST_ACTION ?= test
 INTEGRATION_TEST_RUN ?=
 UV_PYTHON := uv --native-tls run --no-project --python 3.13
 
-.PHONY: help build package appcast prepare-release publish-release generate-app-icon format format-check lint lint-fix swiftlint swiftlint-fix dead-code install-hooks check test unit-test integration-test validate-specs run clean-derived resolve-packages asr-dataset asr-review asr-export test-asr-quality
+.PHONY: help build package appcast prepare-release publish-release generate-app-icon format format-check lint lint-fix swiftlint swiftlint-fix dead-code install-hooks check test unit-test integration-test validate-specs run app-path clean-derived resolve-packages asr-dataset asr-review asr-export test-asr-quality
 
 help:
 	@printf "VoicePen commands:\n"
@@ -59,23 +70,17 @@ help:
 	@printf "  make integration-test Run hosted app integration tests\n"
 	@printf "  make validate-specs   Validate OpenSpec main specs\n"
 	@printf "  make run              Build and launch the app\n"
+	@printf "  make app-path         Print the app path for this configuration\n"
 	@printf "  make resolve-packages Resolve Swift package dependencies\n"
-	@printf "  make clean-derived    Remove derived data used by these commands\n"
+	@printf "  make clean-derived    Remove only $(ISOLATED_DATA)\n"
 
 build:
 	@set -o pipefail; \
 	DEVELOPER_DIR="$(DEVELOPER_DIR)" xcodebuild build \
-		-project "$(PROJECT)" \
-		-scheme "$(SCHEME)" \
-		-configuration "$(CONFIGURATION)" \
-		-destination "$(DESTINATION)" \
-		-derivedDataPath "$(DERIVED_DATA)" \
-		-jobs "$(XCODEBUILD_JOBS)" \
-		$(XCODEBUILD_RELEASE_SIZE_SETTINGS) \
-		$(XCODEBUILD_CI_SIGNING) | if command -v "$(XCODEBUILD_FORMATTER)" >/dev/null 2>&1; then "$(XCODEBUILD_FORMATTER)"; else cat; fi
+		$(XCODEBUILD_OPTIONS) -jobs "$(XCODEBUILD_JOBS)" | if command -v "$(XCODEBUILD_FORMATTER)" >/dev/null 2>&1; then "$(XCODEBUILD_FORMATTER)"; else cat; fi
 
 package:
-	$(MAKE) build CONFIGURATION="$(PACKAGE_CONFIGURATION)"
+	$(MAKE) build CONFIGURATION="$(PACKAGE_CONFIGURATION)" DERIVED_DATA="$(DERIVED_DATA)"
 	@if [ "$(CODESIGN_IDENTITY)" = "-" ]; then \
 		codesign --force --deep --strict --sign "$(CODESIGN_IDENTITY)" "$(DERIVED_DATA)/Build/Products/$(PACKAGE_CONFIGURATION)/VoicePen.app"; \
 	else \
@@ -172,14 +177,25 @@ validate-specs:
 	@command -v "$(OPENSPEC)" >/dev/null 2>&1 || (printf "OpenSpec is required. Install it with: npm install --global @fission-ai/openspec@1.16.0\n" >&2; exit 127)
 	$(OPENSPEC) validate --specs --strict --no-interactive
 
+APP_PATH_COMMAND = DEVELOPER_DIR="$(DEVELOPER_DIR)" xcodebuild -showBuildSettings -json $(XCODEBUILD_OPTIONS) | python3 scripts/app-path.py
+
+app-path:
+	@set -o pipefail; $(APP_PATH_COMMAND)
+
 run: build
+ifdef APP
 	open "$(APP)"
+else
+	@set -o pipefail; app="$$($(APP_PATH_COMMAND))" && open "$$app"
+endif
 
 resolve-packages:
 	DEVELOPER_DIR="$(DEVELOPER_DIR)" xcodebuild -resolvePackageDependencies \
 		-project "$(PROJECT)" \
-		-scheme "$(SCHEME)" \
-		-derivedDataPath "$(DERIVED_DATA)"
+		-scheme "$(SCHEME)" $(XCODEBUILD_DATA)
 
 clean-derived:
-	rm -rf "$(DERIVED_DATA)"
+ifneq ($(DERIVED_DATA),$(ISOLATED_DATA))
+	$(error Refusing to clean custom DERIVED_DATA)
+endif
+	rm -rf "$(ISOLATED_DATA)"

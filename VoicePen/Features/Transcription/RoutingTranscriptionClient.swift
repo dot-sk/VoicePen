@@ -87,6 +87,15 @@ final class RoutingTranscriptionClient: TranscriptionClient, ModelWarmupClient {
         return try await prepare(model: model, savedProfile: profile, route: nil)
     }
 
+    func makeDictationStream(preview: DictationPreview?) -> DictationStream? {
+        guard let native = nativeClient as? TranscribeTranscriptionClient else { return nil }
+        let model = modelProvider()
+        guard model.backendKind == .gigaAM else { return nil }
+        return DictationStream(model: model, preview: preview) { packets in
+            try await native.stream(model: model, packets: packets, preview: preview)
+        }
+    }
+
     func prepareDictation(audioURL: URL) async throws -> PreparedTranscription {
         let (fallback, profile) = await MainActor.run { selection() }
         let route = try await automaticRouting?.route(audioURL: audioURL, fallback: fallback)
@@ -120,7 +129,7 @@ final class RoutingTranscriptionClient: TranscriptionClient, ModelWarmupClient {
             model: model,
             decodingProfile: decodingProfile
         )
-        return PreparedTranscription(capabilities: capabilities, dictationLanguage: language) { request in
+        return PreparedTranscription(selectedModel: route == nil ? model : nil, capabilities: capabilities, dictationLanguage: language) { request in
             let result = try await prepared.transcribe(request)
             return TranscriptionClientResult(
                 text: result.text,

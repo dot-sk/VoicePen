@@ -116,11 +116,40 @@ final class DictationPipeline {
         captureFailureHandler = callback
     }
 
+    private var activeStream: DictationStream?
+    private var activePreview: DictationPreview?
+    private var previewTask: Task<Void, Never>?
+
+    func endPreview() {
+        guard let preview = activePreview else { return }
+        activePreview = nil
+        previewTask?.cancel()
+        previewTask = nil
+        preview.invalidate()
+        overlay.updatePreview("")
+    }
+
+    private func displayPreview(_ preview: DictationPreview) {
+        previewTask = Task { @MainActor [weak self] in
+            for await text in preview.updates {
+                guard let self, activePreview === preview, !Task.isCancelled else { return }
+                guard preview.isActive else {
+                    endPreview()
+                    return
+                }
+                overlay.updatePreview(text)
+            }
+        }
+    }
+
     func start() async throws {
+        endPreview()
+        let preview = DictationPreview()
+        activePreview = preview
         let acceptedAt = now()
         let denoiser = microphoneDenoiserProvider()
         let failureHandler = captureFailureHandler
-        overlay.show(.recordingStarting(startedAt: Date()))
+        overlay.show(.recordingStarting)
         await recorder.setCaptureFailureHandler { Task { @MainActor in failureHandler() } }
         await recorder.configureDenoising(denoiser)
         let gainStartedAt = now()
@@ -136,14 +165,20 @@ final class DictationPipeline {
                 elapsedSeconds(from: gainStartedAt, to: gainFinishedAt)))
         do {
             try Task.checkCancellation()
-            try await recorder.startRecording()
+            let stream = transcriber.makeDictationStream(preview: preview)
+            if stream == nil { endPreview() }
+            activeStream = stream
+            try await recorder.startRecording(stream: stream)
         } catch {
+            endPreview()
+            activeStream?.cancel()
+            activeStream = nil
             await restoreInputGainIfNeeded()
             throw error
         }
 
-        let startedAt = Date()
-        await overlay.show(.recording(startedAt: startedAt, level: nil))
+        overlay.show(.recording)
+        if activePreview === preview { displayPreview(preview) }
     }
 
     private func elapsedSeconds(from start: ContinuousClock.Instant, to end: ContinuousClock.Instant) -> Double {
@@ -159,6 +194,7 @@ final class DictationPipeline {
         archiveOwner: SavedAudioArchiveOwner? = nil,
         releasedAt: ContinuousClock.Instant? = nil
     ) async throws -> DictationPipelineResult {
+        endPreview()
         let releasedAt = releasedAt ?? now()
         do {
             let result = try await stopAndProcessRecording(archiveOwner: archiveOwner, releasedAt: releasedAt)
@@ -181,6 +217,9 @@ final class DictationPipeline {
     private func stopAndProcessRecording(
         archiveOwner: SavedAudioArchiveOwner?, releasedAt: ContinuousClock.Instant
     ) async throws -> DictationPipelineResult {
+        let stream = activeStream
+        activeStream = nil
+        defer { stream?.cancel() }
         let stopped = try await measure { try await recorder.stopRecording() }
         guard let recording = stopped.value else {
             overlay.hide(after: 0.1)
@@ -210,7 +249,7 @@ final class DictationPipeline {
             },
             operation: {
                 try await self.processReadyDictation(
-                    prepared.value,
+                    prepared.value, stream: stream,
                     recording: recording,
                     timings: VoicePipelineTimings(
                         recording: recording.duration,
@@ -225,6 +264,7 @@ final class DictationPipeline {
 
     private func processReadyDictation(
         _ preparedTranscription: PreparedTranscription,
+        stream: DictationStream?,
         recording: RecordingResult,
         timings initialTimings: VoicePipelineTimings,
         releasedAt: ContinuousClock.Instant
@@ -251,7 +291,7 @@ final class DictationPipeline {
         let glossary = capabilities.decoderPrompt ? try glossaryPrompt(language: language) : ""
         let termNormalizer = dictionaryStore.makeNormalizer()
         return try await processPreparedTranscription(
-            preparedTranscription,
+            preparedTranscription, stream: stream,
             recording: recording,
             transcriptionAudioURL: transcriptionAudioURL,
             language: language,
@@ -264,6 +304,7 @@ final class DictationPipeline {
 
     private func processPreparedTranscription(
         _ preparedTranscription: PreparedTranscription,
+        stream: DictationStream?,
         recording: RecordingResult,
         transcriptionAudioURL: URL,
         language: String,
@@ -277,7 +318,18 @@ final class DictationPipeline {
         let transcriptionResult: TranscriptionClientResult
         do {
             let measured = try await measure {
-                try await preparedTranscription.transcribe(
+                try Task.checkCancellation()
+                if let stream {
+                    if let result = try await stream.finish(
+                        for: preparedTranscription.selectedModel, expectedSamples: recording.writtenFrameCount, language: language
+                    ) {
+                        AppLogger.info("GigaAM streaming dictation completed")
+                        return result
+                    }
+                    AppLogger.info("GigaAM streaming dictation using batch fallback")
+                    try Task.checkCancellation()
+                }
+                return try await preparedTranscription.transcribe(
                     TranscriptionRequest(
                         audioURL: transcriptionAudioURL,
                         glossaryPrompt: glossary,

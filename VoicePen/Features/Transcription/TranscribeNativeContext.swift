@@ -33,9 +33,12 @@ nonisolated enum TranscribeNativeContext {
         )
         #if canImport(VoicePenGigaAM)
             let native = try TranscribeNativeModel(path: path, expected: model)
-            return TranscribeLoadedContext { samples, token, includeTimestamps in
-                try native.transcribe(samples: samples, token: token, includeTimestamps: includeTimestamps)
-            }
+            return TranscribeLoadedContext(
+                beginStream: { try native.beginStream(token: $0) },
+                transcribe: { samples, token, includeTimestamps in
+                    try native.transcribe(samples: samples, token: token, includeTimestamps: includeTimestamps)
+                }
+            )
         #else
             throw TranscribeError.packageUnavailable
         #endif
@@ -88,20 +91,98 @@ nonisolated enum TranscribeNativeContext {
 
         deinit { transcribe_model_free(model) }
 
-        func transcribe(samples: [Float], token: NativeAbortToken, includeTimestamps: Bool) throws -> TranscriptionClientResult {
+        private func makeSession(token: NativeAbortToken) throws -> OpaquePointer {
             var params = transcribe_session_params()
             transcribe_session_params_init(&params)
             params.n_threads = 4
             var session: OpaquePointer?
             try Self.check(transcribe_session_init(model, &params, &session))
             guard let session else { throw TranscribeError.incompatibleModel }
-            defer { transcribe_session_free(session) }
             transcribe_set_abort_callback(
                 session,
                 { pointer in
                     guard let pointer else { return true }
                     return Unmanaged<NativeAbortToken>.fromOpaque(pointer).takeUnretainedValue().isCanceled
                 }, Unmanaged.passUnretained(token).toOpaque())
+            return session
+        }
+
+        func beginStream(token: NativeAbortToken) throws -> any NativeDictationSession {
+            guard profile == .gigaAM else { throw TranscribeError.incompatibleModel }
+            let session = try makeSession(token: token)
+            let stream = Stream(owner: self, session: session, token: token)
+            var run = transcribe_run_params()
+            transcribe_run_params_init(&run)
+            run.timestamps = TRANSCRIBE_TIMESTAMPS_NONE
+            var params = transcribe_stream_params()
+            transcribe_stream_params_init(&params)
+            try Self.check(transcribe_stream_begin(session, &run, &params))
+            return stream
+        }
+
+        // Accessed only by the ordered packet consumer, with the shared native gate per call.
+        nonisolated private final class Stream: NativeDictationSession, @unchecked Sendable {
+            let owner: TranscribeNativeModel
+            let session: OpaquePointer
+            let token: NativeAbortToken
+            var sampleCount = 0
+
+            init(owner: TranscribeNativeModel, session: OpaquePointer, token: NativeAbortToken) {
+                self.owner = owner
+                self.session = session
+                self.token = token
+            }
+
+            deinit {
+                transcribe_set_abort_callback(session, nil, nil)
+                transcribe_session_free(session)
+            }
+
+            func feed(_ samples: [Float], preview: DictationPreview?) throws {
+                guard !token.isCanceled else { throw CancellationError() }
+                guard let count = Int32(exactly: samples.count), samples.allSatisfy(\.isFinite) else { throw TranscribeError.invalidAudio }
+                if let preview, preview.isActive {
+                    var update = transcribe_stream_update()
+                    transcribe_stream_update_init(&update)
+                    try TranscribeNativeModel.check(
+                        samples.withUnsafeBufferPointer {
+                            transcribe_stream_feed(session, $0.baseAddress, count, &update)
+                        })
+                    if update.result_changed { publishPreview(preview) }
+                } else {
+                    try TranscribeNativeModel.check(
+                        samples.withUnsafeBufferPointer {
+                            transcribe_stream_feed(session, $0.baseAddress, count, nil)
+                        })
+                }
+                sampleCount += samples.count
+            }
+
+            private func publishPreview(_ preview: DictationPreview) {
+                var snapshot = transcribe_stream_text()
+                transcribe_stream_text_init(&snapshot)
+                guard transcribe_stream_get_text(session, &snapshot).rawValue == 0,
+                    let length = Int(exactly: snapshot.full_text_bytes)
+                else {
+                    preview.invalidate()
+                    return
+                }
+                guard length > 0 else { return preview.publish("") }
+                guard let text = snapshot.full_text else { return preview.invalidate() }
+                let bytes = UnsafeRawPointer(text).assumingMemoryBound(to: UInt8.self)
+                preview.publishUTF8(UnsafeBufferPointer(start: bytes, count: length))
+            }
+
+            func finish() throws -> TranscriptionClientResult {
+                guard !token.isCanceled else { throw CancellationError() }
+                try TranscribeNativeModel.check(transcribe_stream_finalize(session, nil))
+                return try owner.result(session, sampleCount: sampleCount, includeTimestamps: false)
+            }
+        }
+
+        func transcribe(samples: [Float], token: NativeAbortToken, includeTimestamps: Bool) throws -> TranscriptionClientResult {
+            let session = try makeSession(token: token)
+            defer { transcribe_session_free(session) }
             defer { transcribe_set_abort_callback(session, nil, nil) }
             var run = transcribe_run_params()
             transcribe_run_params_init(&run)
@@ -109,6 +190,10 @@ nonisolated enum TranscribeNativeContext {
             let status = samples.withUnsafeBufferPointer { transcribe_run(session, $0.baseAddress, Int32($0.count), &run) }
             if token.isCanceled { throw CancellationError() }
             try Self.check(status)
+            return try result(session, sampleCount: samples.count, includeTimestamps: includeTimestamps)
+        }
+
+        private func result(_ session: OpaquePointer, sampleCount: Int, includeTimestamps: Bool) throws -> TranscriptionClientResult {
             let text = String(cString: transcribe_full_text(session))
             var alignedTokens: [GigaAMAlignedToken] = []
             if profile == .gigaAM && !text.isEmpty {
@@ -133,7 +218,7 @@ nonisolated enum TranscribeNativeContext {
             }
             let segments: [TranscriptionSegment]
             if includeTimestamps && !text.isEmpty {
-                let duration = Double(samples.count) / 16_000
+                let duration = Double(sampleCount) / 16_000
                 if transcribe_returned_timestamp_kind(session) == TRANSCRIBE_TIMESTAMPS_TOKEN,
                     let alignedSegments = GigaAMTokenAlignment.segments(text: text, tokens: alignedTokens, duration: duration)
                 {
@@ -149,13 +234,13 @@ nonisolated enum TranscribeNativeContext {
             transcribe_timings_init(&timings)
             try Self.check(transcribe_get_timings(session, &timings))
             AppLogger.info(
-                "Native ASR recognition completed: frontend_ms=\(timings.mel_ms), encoder_ms=\(timings.encode_ms), rnnt_ms=\(timings.decode_ms), samples=\(samples.count), encoder=Metal, frontend=host, rnnt=host"
+                "Native ASR recognition completed: frontend_ms=\(timings.mel_ms), encoder_ms=\(timings.encode_ms), rnnt_ms=\(timings.decode_ms), samples=\(sampleCount), encoder=Metal, frontend=host, rnnt=host"
             )
             return TranscriptionClientResult(
                 text: text,
                 segments: segments,
                 executionDiagnostics: TranscriptionExecutionDiagnostics(
-                    packageID: packageID, inputSampleCount: samples.count, nativeBackend: String(cString: transcribe_model_backend(model)),
+                    packageID: packageID, inputSampleCount: sampleCount, nativeBackend: String(cString: transcribe_model_backend(model)),
                     loadMilliseconds: Double(timings.load_ms), frontendMilliseconds: Double(timings.mel_ms), encoderMilliseconds: Double(timings.encode_ms),
                     decodingMilliseconds: Double(timings.decode_ms)),
                 confidence: profile == .gigaAM ? GigaAMConfidence.extract(text: text, tokens: alignedTokens) : nil)

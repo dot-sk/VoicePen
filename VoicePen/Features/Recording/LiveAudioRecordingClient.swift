@@ -57,10 +57,12 @@ nonisolated final class LiveAudioRecordingClient: NSObject, AudioRecordingClient
         }
     }
 
-    func startRecording() async throws {
+    func startRecording() async throws { try await startRecording(stream: nil) }
+
+    func startRecording(stream: DictationStream?) async throws {
         let requestedAt = DispatchTime.now().uptimeNanoseconds
         let startedSession = try await performOnWorker { [self] in
-            try startRecordingOnWorker(requestedAt: requestedAt)
+            try startRecordingOnWorker(stream: stream, requestedAt: requestedAt)
         }
         do {
             try await withTaskCancellationHandler {
@@ -102,7 +104,7 @@ nonisolated final class LiveAudioRecordingClient: NSObject, AudioRecordingClient
 
     func currentLevel() -> Double? { recordingMeter.currentLevel() }
 
-    private func startRecordingOnWorker(requestedAt: UInt64) throws -> LiveAudioRecordingSession {
+    private func startRecordingOnWorker(stream: DictationStream?, requestedAt: UInt64) throws -> LiveAudioRecordingSession {
         guard session == nil else { throw RecordingError.alreadyRecording }
         let prepareAt = DispatchTime.now().uptimeNanoseconds
         try microphoneCapture.prepare()
@@ -114,7 +116,7 @@ nonisolated final class LiveAudioRecordingClient: NSObject, AudioRecordingClient
             url: url,
             fileManager: fileManager,
             meter: recordingMeter,
-            denoiser: denoiser,
+            denoiser: denoiser, stream: stream,
             now: now, onFailure: onCaptureFailure
         )
         self.session = session
@@ -181,7 +183,7 @@ nonisolated private final class LiveAudioRecordingSession: @unchecked Sendable {
     private let fileManager: FileManager
 
     init(
-        capture: CoreAudioMicrophoneCapturing, url: URL, fileManager: FileManager, meter: LiveRecordingMeter, denoiser: (any MicrophoneDenoising)?,
+        capture: CoreAudioMicrophoneCapturing, url: URL, fileManager: FileManager, meter: LiveRecordingMeter, denoiser: (any MicrophoneDenoising)?, stream: DictationStream?,
         now: @escaping @Sendable () -> TimeInterval, onFailure: @escaping @Sendable () -> Void
     ) throws {
         self.capture = capture
@@ -192,7 +194,8 @@ nonisolated private final class LiveAudioRecordingSession: @unchecked Sendable {
         self.audioFile = file
         do {
             source = try MicrophoneSourceSession(
-                inputFormat: capture.inputFormat, denoiser: denoiser, meter: meter, onRaw: { buffer in try file.append(buffer) }, onFailure: onFailure, now: now)
+                inputFormat: capture.inputFormat, denoiser: denoiser, meter: meter, dictationStream: stream, onRaw: { buffer in try file.append(buffer) }, onFailure: onFailure,
+                now: now)
         } catch {
             file.file = nil
             try? fileManager.removeItem(at: url)

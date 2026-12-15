@@ -1,5 +1,5 @@
 {
-  "nativePackageManifestSHA256": "aa84e520cacc6eabe13d6e298a4f3471e9bb2e37b4d6715867e4a31a1e96779d",
+  "nativePackageManifestSHA256": "334819f2ae705fc6e77d64c16ac5a86e58ef6884b27758744c59f7bc678ef60c",
   "profiles": {
     "gigaam-v4-e2e-rnnt-q8_0": {
       "languages": [
@@ -21,6 +21,6 @@
     }
   },
   "runtimePackageID": "voicepen-gigaam-v4-1",
-  "runtimeSHA256": "fc2edcbae43fb115f46022cdc4afa577aedca262da341ffc5596cf63b21d0da9",
+  "runtimeSHA256": "305924b9b77d9105d121aaf76f1ecc49cb6d7da4e95e85687d34e9d5799fcc3d",
   "schemaVersion": 1
 }

@@ -2,8 +2,8 @@ import Foundation
 
 enum OverlayState: Equatable {
     case hidden
-    case recordingStarting(startedAt: Date)
-    case recording(startedAt: Date, level: Double?)
+    case recordingStarting
+    case recording
     case transcribing(stage: TranscriptionStage, progress: Double?)
     case error(message: String)
     case done(message: String)
@@ -18,6 +18,10 @@ enum TranscriptionStage: String, Equatable {
 }
 
 extension OverlayState {
+    var isRecording: Bool { self == .recordingStarting || self == .recording }
+
+    static let panelSize = CGSize(width: 424, height: 152)
+
     var isInteractive: Bool {
         if case .transcribing = self {
             return true

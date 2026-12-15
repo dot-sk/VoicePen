@@ -1,0 +1,835 @@
+--- a/src/arch/gigaam/decoder.cpp
++++ b/src/arch/gigaam/decoder.cpp
+@@ -298,9 +298,13 @@
+                                      std::vector<int> &         out_tokens,
+                                      std::vector<int> &         out_frames,
+                                      std::vector<float> &       probabilities,
+-                                     transcribe_session *       session) {
+-    out_tokens.clear();
+-    out_frames.clear();
++                                     transcribe_session *       session, Predictor * predictor) {
++    Predictor local;
++    if (!predictor) {
++        predictor = &local;
++        out_tokens.clear();
++        out_frames.clear();
++    }
+ 
+     const int H        = hp.pred_hidden;
+     const int enc_d    = hp.enc_d_model;
+@@ -330,10 +334,14 @@
+         }
+     }
+ 
+-    std::vector<float> h_cur(H, 0.0f);
+-    std::vector<float> c_cur(H, 0.0f);
+-    std::vector<float> h_next(H, 0.0f);
+-    std::vector<float> c_next(H, 0.0f);
++    auto & h_cur = predictor->h;
++    h_cur.resize(H);
++    auto & c_cur = predictor->c;
++    c_cur.resize(H);
++    auto & h_next = predictor->next_h;
++    h_next.resize(H);
++    auto & c_next = predictor->next_c;
++    c_next.resize(H);
+     std::vector<float> gates(4 * H, 0.0f);
+     std::vector<float> pred_in(H, 0.0f);  // embed lookup output
+     std::vector<float> jh(joint_h, 0.0f);
+@@ -343,14 +351,14 @@
+     std::vector<float> span_logits;
+     std::vector<int>   span_tokens;
+ 
+-    bool fresh = true;  // first step uses zero input + zero state (reference predict(None, None))
++    bool fresh = out_tokens.empty();  // first step uses zero input + zero state (reference predict(None, None))
+ 
+     // Predictor-dirty cache: on a blank emission `(prev_token, h_cur, c_cur)`
+     // are unchanged, so the next LSTM step would deterministically produce
+     // the same `h_next`. Skip the unroll and reuse `h_next`; recompute on
+     // emit (where state and last_token change). Bit-exact with the
+     // unconditional path.
+-    bool predictor_dirty = true;
++    bool & predictor_dirty = predictor->dirty;
+ 
+     // Speculate over a short span. Consume all leading blank frames, but stop
+     // at the first token because it changes the predictor state. Frames past
+@@ -396,7 +404,7 @@
+         probabilities.push_back(posterior(span_logits.data() + static_cast<size_t>(offset) * n_class,
+                                           host.joint_out_b.data(), n_class, tok));
+         out_tokens.push_back(tok);
+-        out_frames.push_back(t);
++        out_frames.push_back(predictor->offset + t);
+         h_cur           = h_next;
+         c_cur           = c_next;
+         fresh           = false;
+@@ -421,7 +429,7 @@
+             // A token commits the candidate state and invalidates the cache.
+             probabilities.push_back(posterior(logits.data(), nullptr, n_class, tok));
+             out_tokens.push_back(tok);
+-            out_frames.push_back(t);
++            out_frames.push_back(predictor->offset + t);
+             h_cur           = h_next;
+             c_cur           = c_next;
+             predictor_dirty = true;
+@@ -429,6 +437,7 @@
+         }
+         ++t;
+     }
++    predictor->offset += T_enc;
+ 
+     return TRANSCRIBE_OK;
+ }
+--- a/src/arch/gigaam/decoder.h
++++ b/src/arch/gigaam/decoder.h
+@@ -46,6 +46,12 @@
+ // [T_enc * d_model] in T-major order — element (t, d) at offset
+ // t*d_model + d. Matches the reference's `encoded.transpose(1, 2)`
+ // flat layout.
++struct Predictor {
++    std::vector<float> h, c, next_h, next_c;
++    bool dirty = true;
++    int offset = 0;
++};
++
+ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
+                                      const GigaamHParams &      hp,
+                                      const float *              encoded,
+@@ -54,7 +60,7 @@
+                                      std::vector<int> &         out_tokens,
+                                      std::vector<int> &         out_frames,
+                                      std::vector<float> &       probabilities,
+-                                     transcribe_session *       session);
++                                     transcribe_session *       session, Predictor * predictor = nullptr);
+ 
+ // CTC greedy decode. `encoded` matches the RNN-T layout
+ // ([T_enc * d_model] T-major). The 1×1 Conv1d head reduces to a
+--- a/src/arch/gigaam/encoder.cpp
++++ b/src/arch/gigaam/encoder.cpp
+@@ -310,7 +310,7 @@
+                                        const ZapformerFrontendWeights & fe,
+                                        ggml_tensor *                    mel_in,
+                                        bool                             causal,
+-                                       bool                             direct_conv) {
++                                       bool                             direct_conv, StreamGraph * stream) {
+     const int64_t T_mel = mel_in->ne[0];
+     const int64_t F     = mel_in->ne[1];
+     const int64_t B     = mel_in->ne[2];
+@@ -324,27 +324,35 @@
+     // log-mel input that triples the frontend drift (enc.subsample.out mean
+     // abs 9e-5 -> 3e-4 vs the F32 reference) for ~3 ms.
+     if (causal) {
+-        x = zap_causal_time_pad(ctx, x, 2);
++        x = stream ? stream->join(ctx, x, 2, 2) : zap_causal_time_pad(ctx, x, 2);
+         x = conf::conv_2d_f32(ctx, fe.conv0_w, x, /*s0=*/1, /*s1=*/1, /*p0=*/1, /*p1=*/0, 1, 1);
+     } else {
+         x = conf::conv_2d_f32(ctx, fe.conv0_w, x, 1, 1, 1, 1, 1, 1);
+     }
+     x = ggml_silu(ctx, conf::add_conv_bias(ctx, x, fe.conv0_b));
++    if (stream && stream->state.mel < T_mel)
++        x = ggml_mul(ctx, x, stream->mask(ctx, x->ne[1], stream->state.mel));
+ 
+     // Conv2: stride=2, pad=(pH=1, pW=0) -> p0=0 (W/freq), p1=1 (H/time).
+-    x = zap_conv_2d(ctx, fe.conv1_w, x, /*s0=*/2, /*s1=*/2, /*p0=*/0, /*p1=*/1, direct_conv);
++    if (stream) x = stream->join(ctx, x, 1, 1);
++    x = zap_conv_2d(ctx, fe.conv1_w, x, 2, 2, 0, stream ? 0 : 1, direct_conv);
+     x = ggml_silu(ctx, conf::add_conv_bias(ctx, x, fe.conv1_b));
++    if (stream && stream->state.mel < T_mel)
++        x = ggml_mul(ctx, x, stream->mask(ctx, x->ne[1], (stream->state.mel + 1)/2));
+ 
+     // Conv3: stride=2, pad=(pH=1, pW=0).
+-    x = zap_conv_2d(ctx, fe.conv2_w, x, /*s0=*/2, /*s1=*/2, /*p0=*/0, /*p1=*/1, direct_conv);
++    if (stream) x = stream->join(ctx, x, 1, 1);
++    x = zap_conv_2d(ctx, fe.conv2_w, x, 2, 2, 0, stream ? 0 : 1, direct_conv);
+     x = ggml_silu(ctx, conf::add_conv_bias(ctx, x, fe.conv2_b));
++    if (stream && stream->state.mel < T_mel)
++        x = ggml_mul(ctx, x, stream->mask(ctx, x->ne[1], (stream->state.mel + 3)/4));
+ 
+     // ZapformerConvNeXt: residual + pw2(silu(pw1(dw(x)))).
+     {
+         ggml_tensor * res = x;
+         ggml_tensor * y   = x;
+         if (causal) {
+-            y = zap_causal_time_pad(ctx, y, 2);
++            y = stream ? stream->join(ctx, y, 2, 2) : zap_causal_time_pad(ctx, y, 2);
+             y = conf::conv_2d_dw_direct_f32(ctx, fe.cn_dw_w, y, 1, 1, /*p0=*/1, /*p1=*/0, 1, 1);
+         } else {
+             y = conf::conv_2d_dw_direct_f32(ctx, fe.cn_dw_w, y, 1, 1, 3, 3, 1, 1);
+@@ -363,6 +371,7 @@
+ 
+     // Output linear -> [d_model, T_enc, B].
+     x = ggml_add(ctx, ggml_mul_mat(ctx, fe.out_w, x), fe.out_b);
++    if (stream) x = ggml_mul(ctx, x, stream->mask(ctx, x->ne[1], (stream->state.mel+3)/4));
+     return x;
+ }
+ 
+@@ -374,7 +383,7 @@
+                                    const ZapformerStageHParams & shp,
+                                    bool                          use_flash,
+                                    ggml_tensor *                 attn_mask,
+-                                   ggml_tensor *                 attn_mask_f16) {
++                                   ggml_tensor *                 attn_mask_f16, int past) {
+     const int     H     = shp.n_heads;
+     const int     qdim  = shp.qdim;
+     const int     vdim  = shp.vdim;
+@@ -382,6 +391,7 @@
+     const int     dv    = H * vdim;
+     const int64_t T_s   = x_qk->ne[1];
+     const int64_t B     = x_qk->ne[2];
++    const int64_t N = T_s - past;
+     const float   scale = 1.0f / std::sqrt(static_cast<float>(qdim));
+ 
+     ggml_tensor * qk_norm = zap_rms_norm(ctx, x_qk, lw.attn_in_norm_w);
+@@ -400,7 +410,7 @@
+     ggml_prec_set_src(qk_rot, GGML_PREC_F32, 1);
+ 
+     // q and k are strided [qdim, H, T_s, 1] views into the rotated qk.
+-    ggml_tensor * q = ggml_view_4d(ctx, qk_rot, qdim, H, T_s, 1, qk_rot->nb[1], qk_rot->nb[2], qk_rot->nb[2] * T_s, 0);
++    ggml_tensor * q = ggml_view_4d(ctx, qk_rot, qdim, H, N, 1, qk_rot->nb[1], qk_rot->nb[2], qk_rot->nb[2] * T_s, past*qk_rot->nb[2]);
+     ggml_tensor * k = ggml_view_4d(ctx, qk_rot, qdim, H, T_s, 1, qk_rot->nb[1], qk_rot->nb[2], qk_rot->nb[2] * T_s,
+                                    static_cast<size_t>(dq) * ggml_element_size(qk_rot));
+ 
+@@ -409,7 +419,7 @@
+     ggml_tensor * vg    = ggml_add(ctx, ggml_mul_mat(ctx, lw.attn_vg_in_w, x_vg), lw.attn_vg_in_b);
+     ggml_tensor * v_raw = ggml_view_3d(ctx, vg, dv, T_s, B, vg->nb[1], vg->nb[2], 0);
+     ggml_tensor * g_in  = ggml_view_3d(ctx, vg, dv, T_s, B, vg->nb[1], vg->nb[2], dv * vg->nb[0]);
+-    ggml_tensor * g_out = ggml_view_3d(ctx, vg, dv, T_s, B, vg->nb[1], vg->nb[2], 2 * dv * vg->nb[0]);
++    ggml_tensor * g_out = ggml_view_3d(ctx, vg, dv, N, B, vg->nb[1], vg->nb[2], past*vg->nb[1] + 2 * dv * vg->nb[0]);
+ 
+     ggml_tensor * v = ggml_mul(ctx, v_raw, ggml_sigmoid(ctx, g_in));
+     v               = ggml_reshape_4d(ctx, v, vdim, H, T_s, B);
+@@ -438,7 +448,7 @@
+         o                   = ggml_cont(ctx, ggml_permute(ctx, o, 0, 2, 1, 3));
+     }
+ 
+-    o = ggml_reshape_3d(ctx, o, dv, T_s, B);
++    o = ggml_reshape_3d(ctx, o, dv, N, B);
+     o = ggml_mul(ctx, o, ggml_sigmoid(ctx, g_out));
+     o = ggml_add(ctx, ggml_mul_mat(ctx, lw.attn_out_w, o), lw.attn_out_b);
+     return o;
+@@ -449,7 +459,7 @@
+                                    const ZapformerLayerWeights & lw,
+                                    int                           kernel,
+                                    ggml_tensor *                 valid_mask,
+-                                   int64_t                       T_valid) {
++                                   int64_t                       T_valid, StreamGraph * stream) {
+     const int64_t D   = x->ne[0];
+     const int64_t T_s = x->ne[1];
+     const int64_t B   = x->ne[2];
+@@ -463,14 +473,18 @@
+ 
+     // Everything below stays in the channel-innermost [D, T_s, B] layout: no
+     // transposes and no im2col.
+-    // Global mean over valid frames: average over all T_s frames (padded
+-    // frames are zero) rescaled by T_s / T_valid.
+-    const float   t_valid = static_cast<float>(T_valid > 0 ? T_valid : 1);
+-    ggml_tensor * mean    = ggml_pool_2d(ctx, ggml_reshape_4d(ctx, cx, D, T_s, B, 1), GGML_OP_POOL_AVG, 1,
+-                                         static_cast<int>(T_s), 1, static_cast<int>(T_s), 0, 0);
+-    mean                  = ggml_scale(ctx, mean, static_cast<float>(T_s) / t_valid);
+-    mean                  = ggml_reshape_3d(ctx, mean, D, 1, B);
+-    mean                  = ggml_mul(ctx, mean, lw.conv_weighted_mean_w);
++    ggml_tensor * mean;
++    if (stream) {
++        // Kernel radius two fits inside the same history used for the mean.
++        cx = stream->join(ctx, cx, stream->state.past, 32);
++        mean = ggml_mul_mat(ctx, ggml_cont(ctx, ggml_transpose(ctx, cx)), stream->mean);
++    } else {
++        const float count = static_cast<float>(T_valid > 0 ? T_valid : 1);
++        mean = ggml_pool_2d(ctx, ggml_reshape_4d(ctx, cx, D, T_s, B, 1), GGML_OP_POOL_AVG, 1,
++                            static_cast<int>(T_s), 1, static_cast<int>(T_s), 0, 0);
++        mean = ggml_reshape_3d(ctx, ggml_scale(ctx, mean, T_s / count), D, 1, B);
++    }
++    mean = ggml_mul(ctx, mean, lw.conv_weighted_mean_w);
+ 
+     // Depthwise 1D conv with symmetric padding (kernel-1)/2, as a direct
+     // depthwise 2D conv on the channel-contiguous (CWHN) layout: the input is
+@@ -483,10 +497,11 @@
+     }
+     knl              = ggml_cont(ctx, ggml_transpose(ctx, ggml_reshape_2d(ctx, knl, kernel, D)));  // ne [D, K]
+     knl              = ggml_permute(ctx, ggml_reshape_4d(ctx, knl, D, 1, 1, kernel), 3, 1, 2, 0);  // ne [K, 1, 1, D]
+-    ggml_tensor * xw = ggml_permute(ctx, ggml_reshape_4d(ctx, cx, D, T_s, 1, B), 2, 0, 1, 3);      // ne [T_s, 1, D, B]
++    ggml_tensor * xw = ggml_permute(ctx, ggml_reshape_4d(ctx, cx, D, cx->ne[1], 1, B), 2, 0, 1, 3);      // ne [T_s, 1, D, B]
+     ggml_tensor * yw = ggml_conv_2d_dw_direct(ctx, knl, xw, /*s0=*/1, /*s1=*/1, /*p0=*/(kernel - 1) / 2, /*p1=*/0,
+                                               /*d0=*/1, /*d1=*/1);
+-    ggml_tensor * y  = ggml_reshape_3d(ctx, ggml_permute(ctx, yw, 1, 2, 0, 3), D, T_s, B);
++    ggml_tensor * y  = ggml_reshape_3d(ctx, ggml_permute(ctx, yw, 1, 2, 0, 3), D, cx->ne[1], B);
++    if (stream) y = ggml_view_2d(ctx, y, D, T_s, y->nb[1], stream->state.past*y->nb[1]);
+     y                = ggml_add(ctx, y, lw.conv_dw_b);
+ 
+     // ActivationAndLinear: linear(silu((y + mean) * sigmoid(gate))).
+@@ -506,14 +521,21 @@
+                                     ggml_tensor *                 valid_mask,
+                                     ggml_tensor *                 attn_mask,
+                                     ggml_tensor *                 attn_mask_f16,
+-                                    int64_t                       T_valid) {
++                                    int64_t                       T_valid, StreamGraph * stream) {
+     ggml_tensor * residual = x;
+     ggml_tensor * qk       = x;
+ 
+     x = ggml_add(ctx, x, conf::feed_forward(ctx, x, lw.ff1_in_w, lw.ff1_in_b, lw.ff1_out_w, lw.ff1_out_b));
+-    x = ggml_add(ctx, x, build_zapformer_attn(ctx, qk, x, rope, lw, shp, use_flash, attn_mask, attn_mask_f16));
++    const int past = stream ? stream->state.past / shp.downsampling : 0;
++    auto * values = x;
++    if (stream) {
++        qk = stream->join(ctx, qk, past, 32/shp.downsampling);
++        values = stream->join(ctx, values, past, 32/shp.downsampling);
++    }
++    x = ggml_add(ctx, x, build_zapformer_attn(ctx, qk, values, rope, lw, shp, use_flash,
++                                             attn_mask, attn_mask_f16, past));
+     if (shp.conv_kernel > 0) {
+-        x = ggml_add(ctx, x, build_zapformer_conv(ctx, x, lw, shp.conv_kernel, valid_mask, T_valid));
++        x = ggml_add(ctx, x, build_zapformer_conv(ctx, x, lw, shp.conv_kernel, valid_mask, T_valid, stream));
+         x = ggml_add(ctx, x, conf::feed_forward(ctx, x, lw.ff2_in_w, lw.ff2_in_b, lw.ff2_out_w, lw.ff2_out_b));
+     }
+ 
+@@ -525,7 +547,7 @@
+                                            const GigaamWeights & w,
+                                            const GigaamHParams & hp,
+                                            int                   n_mel_frames,
+-                                           const char *          backend_name) {
++                                           const char *          backend_name, StreamGraph * stream) {
+     EncoderBuild eb{};
+     eb.mel_in = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_mel_frames, hp.fe_num_mels, 1);
+     if (eb.mel_in == nullptr) {
+@@ -535,7 +557,11 @@
+     ggml_set_input(eb.mel_in);
+ 
+     ggml_tensor * x = build_zapformer_frontend(ctx, w.zapformer.frontend, eb.mel_in, hp.zap_causal_frontend,
+-                                               conf::detect_direct_pw(backend_name));
++                                               conf::detect_direct_pw(backend_name), stream);
++    if (stream) {
++        stream->observe(eb.mel_in);
++        stream->observe(x);
++    }
+     ggml_set_name(x, "enc.subsample.out");
+     eb.dumps.pre_encode_out = x;
+     transcribe::debug::mark_tensor_for_dump(x);
+@@ -564,7 +590,7 @@
+     // Every stage rotates positions 0..T_s-1, a prefix of them; the loader
+     // requires one qdim for all stages.
+     const int64_t rope_qdim = hp.zap_stages.front().qdim;
+-    eb.zap_rope_in          = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, rope_qdim, rope_qdim, T_pad);
++    eb.zap_rope_in          = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, rope_qdim, rope_qdim, T_pad + (stream ? stream->state.past : 0));
+     ggml_set_name(eb.zap_rope_in, "zap.rope");
+     ggml_set_input(eb.zap_rope_in);
+ 
+@@ -583,6 +609,8 @@
+         const int64_t ds  = shp.downsampling;
+         const int64_t T_s = T_pad / ds;
+ 
++        const int valid = stream ? (stream->state.mel + 4*ds - 1)/(4*ds) : T_orig;
++        if (stream && ds > 1) x = ggml_mul(ctx, x, stream->mask(ctx, T_pad, (stream->state.mel+3)/4));
+         if (ds > 1 && eb.zap_valid_mask_in != nullptr) {
+             x = ggml_mul(ctx, x, eb.zap_valid_mask_in);
+         }
+@@ -590,13 +618,17 @@
+             x = ggml_reshape_3d(ctx, x, d_model * ds, T_s, 1);
+         }
+ 
+-        ggml_tensor * rope_s      = ggml_view_3d(ctx, eb.zap_rope_in, rope_qdim, rope_qdim, T_s, eb.zap_rope_in->nb[1],
++        ggml_tensor * rope_s      = ggml_view_3d(ctx, eb.zap_rope_in, rope_qdim, rope_qdim, T_s + (stream ? stream->state.past/ds : 0), eb.zap_rope_in->nb[1],
+                                                  eb.zap_rope_in->nb[2], 0);
+         ggml_tensor * valid_s     = (ds == 1) ? eb.zap_valid_mask_in : nullptr;
+         ggml_tensor * attn_mask_s = (ds == 1) ? eb.zap_attn_mask_in : nullptr;
+         ggml_tensor * attn_f16_s  = (ds == 1) ? attn_mask_f16 : nullptr;
+         const int64_t T_valid_s   = (ds == 1) ? T_orig : T_s;
+ 
++        if (stream) {
++            if (shp.conv_kernel) valid_s = stream->mask(ctx, T_s, valid);
++            attn_mask_s = stream->attention(ctx, T_s, valid, ds);
++        }
+         ggml_tensor * stack_res = x;
+         x                       = ggml_mul_mat(ctx, sw.proj_w, x);
+         ggml_tensor * bypass    = ggml_scale(ctx, x, shp.residual_scales[0]);
+@@ -604,7 +636,8 @@
+ 
+         for (int l = 0; l < shp.n_layers; ++l) {
+             x = build_zapformer_layer(ctx, x, rope_s, sw.layers[l], shp, use_flash, valid_s, attn_mask_s, attn_f16_s,
+-                                      T_valid_s);
++                                      T_valid_s, stream);
++            if (stream) stream->observe(x);
+             bypass = ggml_add(ctx, bypass, ggml_scale(ctx, x, shp.residual_scales[l + 1]));
+         }
+ 
+@@ -629,6 +662,7 @@
+     x = ggml_rms_norm(ctx, x, hp.zap_out_norm_eps * hp.zap_out_norm_eps);
+     x = ggml_scale(ctx, x, hp.zap_out_norm_scale);
+ 
++    if (stream) stream->observe(x);
+     ggml_set_name(x, "rnnt.encoded");
+     ggml_set_output(x);
+     eb.dumps.rnnt_encoded = x;
+@@ -662,7 +696,7 @@
+                                  ggml_type /*kv_type*/,
+                                  const char * backend_name,
+                                  int          n_batch,
+-                                 bool         batch_var_len) {
++                                 bool         batch_var_len, StreamGraph * stream) {
+     EncoderBuild eb{};
+     if (ctx == nullptr || n_mel_frames <= 0) {
+         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+@@ -679,7 +713,7 @@
+                     n_batch);
+             return eb;
+         }
+-        return build_zapformer_encoder_graph(ctx, w, hp, n_mel_frames, backend_name);
++        return build_zapformer_encoder_graph(ctx, w, hp, n_mel_frames, backend_name, stream);
+     }
+ 
+     if (n_batch < 1) {
+--- a/src/arch/gigaam/encoder.h
++++ b/src/arch/gigaam/encoder.h
+@@ -3,6 +3,7 @@
+ #pragma once
+ 
+ #include "ggml.h"
++#include "stream.h"
+ 
+ #include <string>
+ #include <utility>
+@@ -100,7 +101,8 @@
+                                  ggml_type             kv_type       = GGML_TYPE_COUNT,
+                                  const char *          backend_name  = "",
+                                  int                   n_batch       = 1,
+-                                 bool                  batch_var_len = false);
++                                 bool                  batch_var_len = false,
++                                 StreamGraph * stream = nullptr);
+ 
+ // Fill eb's Zapformer RoPE rotations (no-op for Conformer graphs): rotation t
+ // turns the adjacent lanes (2i, 2i + 1) by the cos/sin of the reference's
+--- a/src/arch/gigaam/gigaam.h
++++ b/src/arch/gigaam/gigaam.h
+@@ -11,6 +11,7 @@
+ 
+ #include "decoder.h"
+ #include "mel.h"
++#include "stream.h"
+ #include "transcribe-backend.h"
+ #include "transcribe-load-common.h"
+ #include "transcribe-model.h"
+@@ -73,6 +74,16 @@
+     std::vector<float> mel_win;  // windowed encode: one window's mel slice
+     std::vector<float> enc_host;
+ 
++    struct Stream {
++        AcousticHistory history;
++        Predictor predictor;
++        std::vector<float> pcm, probabilities;
++        std::vector<int> ids, frames;
++        int64_t samples = 0;
++        int block = 32;
++        bool silent = true;
++    } stream;
++
+     GigaamSession() = default;
+     ~GigaamSession() override;
+     void on_scratch_released() noexcept override;
+--- a/src/arch/gigaam/model.cpp
++++ b/src/arch/gigaam/model.cpp
+@@ -22,6 +22,7 @@
+ #include "transcribe-meta.h"
+ #include "weights.h"
+ 
++#include <CommonCrypto/CommonDigest.h>
+ #include <algorithm>
+ #include <atomic>
+ #include <cmath>
+@@ -95,6 +96,21 @@
+ // hardcode the upstream 25 s limit.
+ constexpr int64_t k_safe_audio_ms = 25000;
+ 
++bool pinned_v4(const std::string & path) {
++    std::ifstream file(path, std::ios::binary);
++    CC_SHA256_CTX hash;
++    CC_SHA256_Init(&hash);
++    char buffer[65536];
++    while (file.read(buffer, sizeof(buffer)) || file.gcount())
++        CC_SHA256_Update(&hash, buffer, static_cast<CC_LONG>(file.gcount()));
++    if (!file.eof() || file.bad()) return false;
++    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
++    CC_SHA256_Final(digest, &hash);
++    char hex[65];
++    for (int i = 0; i < 32; ++i) std::snprintf(hex + i*2, 3, "%02x", digest[i]);
++    return std::strcmp(hex, "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29") == 0;
++}
++
+ transcribe_status load(Loader & loader, const transcribe_model_load_params * params, transcribe_model ** out_model) {
+     const int64_t t_load_start = ggml_time_us();
+ 
+@@ -123,6 +139,8 @@
+     }
+ 
+     // Long audio is windowed internally (plan_windows): no practical limit.
++    m->caps.supports_streaming = m->variant == "gigaam-v4-e2e-rnnt" &&
++        m->hparams.head_kind == HeadKind::RNNT && pinned_v4(loader.path());
+     m->caps.max_audio_ms = 0;
+ 
+     // Reopen for tensor metadata.
+@@ -374,13 +392,13 @@
+                                    bool                 dumps,
+                                    std::vector<float> & out,
+                                    int &                T_enc,
+-                                   int &                D) {
++                                   int &                D, StreamGraph * stream = nullptr) {
+     if (auto st = reset_compute_ctx(gc); st != TRANSCRIBE_OK) {
+         return st;
+     }
+ 
+     EncoderBuild eb = build_encoder_graph(gc->compute_ctx, gm->weights, gm->hparams, n_frames,
+-                                          /*kv_type=*/GGML_TYPE_F32, gm->backend.c_str());
++                                          /*kv_type=*/GGML_TYPE_F32, gm->backend.c_str(), 1, false, stream);
+     if (eb.mel_in == nullptr || eb.out == nullptr || eb.graph == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
+@@ -422,6 +440,7 @@
+         ggml_backend_tensor_set(eb.zap_attn_mask_in, am.data(), 0, am.size() * sizeof(float));
+     }
+     fill_zapformer_rope_tables(eb, gm->hparams);
++    if (stream) stream->upload();
+ 
+     const int64_t t_enc_start = ggml_time_us();
+     {
+@@ -468,6 +487,7 @@
+             transcribe::debug::dump_tensor("enc.out", eb.dumps.final_out, "encoder.out");
+         }
+     }
++    if (stream && !stream->download(n_frames/4)) return TRANSCRIBE_ERR_INVALID_ARG;
+     gc->encoder_out = eb.out;
+ 
+     // Both heads consume the pre-final-transpose encoder tensor
+@@ -499,7 +519,7 @@
+                                       const float *   encoded,
+                                       int             T_enc,
+                                       int             d_enc,
+-                                      int             utt_index) {
++                                      int             utt_index, GigaamSession::Stream * stream = nullptr) {
+     const int64_t t_dec_start = ggml_time_us();
+ 
+     // Per-utterance encoder-output dump (single-shot == reference; batched ==
+@@ -514,13 +534,15 @@
+                                          2, "decoder.enc_out");
+     }
+ 
+-    std::vector<int> tokens;
+-    std::vector<int> frames;
+-    std::vector<float> probabilities;
++    std::vector<int> ids, positions;
++    std::vector<float> scores;
++    auto & tokens = stream ? stream->ids : ids;
++    auto & frames = stream ? stream->frames : positions;
++    auto & probabilities = stream ? stream->probabilities : scores;
+ 
+     if (gm->hparams.head_kind == HeadKind::RNNT) {
+         if (auto st = decode_rnnt_greedy(gm->host_decoder, gm->hparams, encoded, T_enc,
+-                                         /*max_symbols=*/10, tokens, frames, probabilities, gc);
++                                         /*max_symbols=*/10, tokens, frames, probabilities, gc, stream ? &stream->predictor : nullptr);
+             st != TRANSCRIBE_OK) {
+             return st;
+         }
+@@ -547,9 +569,8 @@
+ 
+     // Tokens. Subsampling factor 4 + hop 160 + sample_rate 16000 gives
+     // 40 ms per encoder frame. Token spans one frame.
+-    gc->tokens.clear();
+-    gc->tokens.reserve(tokens.size());
+-    for (size_t i = 0; i < tokens.size(); ++i) {
++    if (!stream) gc->tokens.clear();
++    for (size_t i = gc->tokens.size(); i < tokens.size(); ++i) {
+         transcribe_session::TokenEntry te{};
+         if (!probabilities.empty()) te.p = probabilities[i];
+         te.id    = tokens[i];
+@@ -953,17 +974,153 @@
+ 
+ }  // namespace
+ 
++static int context_frames() {
++#ifndef VOICEPEN_STREAM_PROBE
++    return 32;
++#else
++    const char * mode = std::getenv("VOICEPEN_CONTEXT_MS");
++    if (!mode || !std::strcmp(mode, "320")) {
++        return 32;
++    }
++    if (!std::strcmp(mode, "160")) {
++        return 16;
++    }
++    if (!std::strcmp(mode, "640")) {
++        return 64;
++    }
++    return 0;
++#endif
++}
++
++static transcribe_status stream_validate(const transcribe_session * session,
++                                         const transcribe_run_params *,
++                                         const transcribe_stream_params *) {
++    return session->model->caps.supports_streaming && context_frames() ? TRANSCRIBE_OK : TRANSCRIBE_ERR_INVALID_ARG;
++}
++
++static void stream_reset(transcribe_session * session) {
++    static_cast<GigaamSession *>(session)->stream = {};
++}
++
++static transcribe_status stream_begin(transcribe_session * session,
++                                      const transcribe_run_params *,
++                                      const transcribe_stream_params *) {
++    stream_reset(session);
++    static_cast<GigaamSession *>(session)->stream.block = context_frames();
++    return TRANSCRIBE_OK;
++}
++
++static transcribe_status run_block(GigaamSession * gc) {
++    auto * gm = static_cast<GigaamModel *>(gc->model);
++    auto & s  = gc->stream;
++    if (gc->poll_abort()) {
++        return TRANSCRIBE_ERR_ABORTED;
++    }
++    int  count = 0;
++    auto st    = gm->mel.compute(s.pcm.data(), s.pcm.size(), gc->mel_buf, count, gc->n_threads);
++    if (st != TRANSCRIBE_OK) {
++        return st;
++    }
++    s.history.mel     = count;
++    const float * mel = gc->mel_buf.data();
++    if (count < s.block) {
++        gc->mel_win.assign(gm->hparams.fe_num_mels * s.block, 0.f);
++        for (int i = 0; i < gm->hparams.fe_num_mels; ++i) {
++            std::copy_n(mel + i * count, count, gc->mel_win.data() + i * s.block);
++        }
++        mel = gc->mel_win.data();
++    }
++    StreamGraph graph(s.history);
++    int         frames = 0, dim = 0;
++    st = encode_mel_slice(gc, gm, mel, s.block, false, gc->enc_host, frames, dim, &graph);
++    if (st != TRANSCRIBE_OK) {
++        return st;
++    }
++    st = decode_and_populate(gc, gm, gc->enc_host.data(), (count + 3) / 4, dim, -1, &s);
++    if (st != TRANSCRIBE_OK) {
++        return st;
++    }
++    // Keep the overlap after the last hop, including incomplete windows.
++    s.pcm.erase(s.pcm.begin(), s.pcm.begin() + count * 160);
++    return TRANSCRIBE_OK;
++}
++
++static void publish(GigaamSession * gc, transcribe_stream_update * update, bool final) {
++    gc->stream_audio_input_us     = gc->stream.samples * 1000 / 16;
++    gc->stream_audio_committed_us = final ?
++                                        gc->stream_audio_input_us :
++                                        (gc->stream.samples - static_cast<int64_t>(gc->stream.pcm.size())) * 1000 / 16;
++    gc->n_committed_tokens        = gc->tokens.size();
++    if (update) {
++        update->input_received_ms  = gc->stream_audio_input_us / 1000;
++        update->audio_committed_ms = gc->stream_audio_committed_us / 1000;
++        update->buffered_ms        = update->input_received_ms - update->audio_committed_ms;
++    }
++}
++
++static transcribe_status stream_feed(transcribe_session *       session,
++                                     const float *              pcm,
++                                     int                        n,
++                                     transcribe_stream_update * update) {
++    auto *    gc   = static_cast<GigaamSession *>(session);
++    auto &    s    = gc->stream;
++    const int size = (s.block + 1) * 160;
++    while (n > 0) {
++        if (gc->poll_abort()) {
++            return TRANSCRIBE_ERR_ABORTED;
++        }
++        const int take = std::min(n, size - static_cast<int>(s.pcm.size()));
++        if (s.silent) {
++            s.silent = std::all_of(pcm, pcm + take, [](float v) { return v == 0.f; });
++        }
++        s.pcm.insert(s.pcm.end(), pcm, pcm + take);
++        s.samples += take;
++        n -= take;
++        pcm += take;
++        if (static_cast<int>(s.pcm.size()) == size) {
++            if (auto st = run_block(gc); st != TRANSCRIBE_OK) {
++                return st;
++            }
++        }
++    }
++    publish(gc, update, false);
++    return TRANSCRIBE_OK;
++}
++
++static transcribe_status stream_finalize(transcribe_session * session, transcribe_stream_update * update) {
++    auto * gc = static_cast<GigaamSession *>(session);
++    if (gc->poll_abort()) {
++        return TRANSCRIBE_ERR_ABORTED;
++    }
++    if (gc->stream.samples < 320) {
++        return TRANSCRIBE_ERR_INVALID_ARG;
++    }
++    if (gc->stream.silent) {
++        gc->tokens.clear();
++        gc->full_text.clear();
++        gc->raw_text.clear();
++        gc->has_result  = true;
++        gc->result_kind = TRANSCRIBE_TIMESTAMPS_TOKEN;
++    } else if (gc->stream.pcm.size() >= 320) {
++        if (auto st = run_block(gc); st != TRANSCRIBE_OK) {
++            return st;
++        }
++    }
++    publish(gc, update, true);
++    return TRANSCRIBE_OK;
++}
++
+ const Arch arch = {
+     /*.name             =*/"gigaam",
+     /*.load             =*/load,
+     /*.init_context     =*/init_context,
+     /*.run              =*/run,
+     /*.run_batch        =*/run_batch,
+-    /*.stream_validate  =*/nullptr,
+-    /*.stream_begin     =*/nullptr,
+-    /*.stream_feed      =*/nullptr,
+-    /*.stream_finalize  =*/nullptr,
+-    /*.stream_reset     =*/nullptr,
++    /*.stream_validate  =*/stream_validate,
++    /*.stream_begin     =*/stream_begin,
++    /*.stream_feed      =*/stream_feed,
++    /*.stream_finalize  =*/stream_finalize,
++    /*.stream_reset     =*/stream_reset,
+     /*.accepts_ext_kind =*/nullptr,
+ };
+ 
+--- /dev/null
++++ b/src/arch/gigaam/stream.h
+@@ -0,0 +1,134 @@
++#pragma once
++
++#include "ggml-backend.h"
++#include "ggml.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <vector>
++
++namespace transcribe::gigaam {
++
++// Only host vectors survive a graph reset. Time is axis 1 for both the
++// frontend [frequency,time,channel] and Zapformer [channel,time].
++struct AcousticHistory {
++    int                             mel  = 0;
++    int                             past = 0;
++    std::vector<std::vector<float>> slots;
++};
++
++struct StreamGraph {
++    AcousticHistory & state;
++
++    struct Input {
++        ggml_tensor *      tensor;
++        std::vector<float> data;
++    };
++
++    struct Save {
++        ggml_tensor * tensor;
++        int           width;
++    };
++
++    std::vector<Input>         inputs;
++    std::vector<Save>          saves;
++    std::vector<ggml_tensor *> trace;
++    ggml_tensor *              mean = nullptr;
++
++    explicit StreamGraph(AcousticHistory & history) : state(history) {}
++
++    ggml_tensor * input(ggml_context * ctx, int w, int h, int c, std::vector<float> data) {
++        auto * t = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, w, h, c);
++        ggml_set_input(t);
++        inputs.push_back({ t, std::move(data) });
++        return t;
++    }
++
++    ggml_tensor * join(ggml_context * ctx, ggml_tensor * x, int past, int limit) {
++        const size_t slot = saves.size();
++        if (state.slots.size() <= slot) {
++            state.slots.resize(slot + 1);
++        }
++        auto & data = state.slots[slot];
++        if (past) {
++            data.resize(x->ne[0] * past * x->ne[2]);
++            x = ggml_concat(ctx, input(ctx, x->ne[0], past, x->ne[2], std::move(data)), x, 1);
++        }
++        ggml_set_output(x);
++        saves.push_back({ x, std::min<int>(limit, x->ne[1]) });
++        return x;
++    }
++
++    ggml_tensor * mask(ggml_context * ctx, int size, int count) {
++        std::vector<float> v(size);
++        std::fill_n(v.begin(), count, 1.f);
++        return input(ctx, 1, size, 1, std::move(v));
++    }
++
++    ggml_tensor * attention(ggml_context * ctx, int n, int valid, int ds) {
++        const int          past  = state.past / ds;
++        const int          width = past + n;
++        std::vector<float> bias(width * n, -INFINITY), weights(width * n);
++        for (int q = 0; q < n; ++q) {
++            const int first = std::max(0, past + q - 32 / ds);
++            const int end   = past + valid;
++            for (int k = first; k < end; ++k) {
++                bias[q * width + k]    = 0;
++                weights[q * width + k] = 1.f / (end - first);
++            }
++        }
++        mean = ds == 1 ? input(ctx, width, n, 1, std::move(weights)) : nullptr;
++        return input(ctx, width, n, 1, std::move(bias));
++    }
++
++    void observe(ggml_tensor * x) {
++#ifdef VOICEPEN_STREAM_PROBE
++        if (std::getenv("VOICEPEN_TRACE")) {
++            ggml_set_output(x);
++            trace.push_back(x);
++        }
++#endif
++    }
++
++    void upload() {
++        for (auto & i : inputs) {
++            ggml_backend_tensor_set(i.tensor, i.data.data(), 0, i.data.size() * sizeof(float));
++        }
++    }
++
++    bool download(int frames) {
++        for (size_t i = 0; i < saves.size(); ++i) {
++            auto *       x    = saves[i].tensor;
++            const size_t row  = saves[i].width * x->ne[0];
++            auto &       data = state.slots[i];
++            data.resize(row * x->ne[2]);
++            for (int c = 0; c < x->ne[2]; ++c) {
++                size_t start = (c + 1) * x->nb[2] - row * sizeof(float);
++                ggml_backend_tensor_get(x, data.data() + c * row, start, row * sizeof(float));
++            }
++        }
++        state.past = std::min(32, state.past + frames);
++#ifdef VOICEPEN_STREAM_PROBE
++        if (!trace.empty()) {
++            auto * f = std::fopen(std::getenv("VOICEPEN_TRACE"), "ab");
++            if (!f) {
++                return false;
++            }
++            for (auto * x : trace) {
++                std::vector<float> data(ggml_nelements(x));
++                ggml_backend_tensor_get(x, data.data(), 0, ggml_nbytes(x));
++                if (std::fwrite(data.data(), sizeof(float), data.size(), f) != data.size()) {
++                    std::fclose(f);
++                    return false;
++                }
++            }
++            return std::fclose(f) == 0;
++        }
++#endif
++        return true;
++    }
++};
++
++}  // namespace transcribe::gigaam
