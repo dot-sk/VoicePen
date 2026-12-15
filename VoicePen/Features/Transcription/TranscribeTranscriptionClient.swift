@@ -44,6 +44,7 @@ nonisolated final class NativeAbortToken: @unchecked Sendable {
 }
 
 nonisolated struct TranscribeLoadedContext: @unchecked Sendable {
+    var beginStream: (@Sendable (NativeAbortToken) throws -> any NativeDictationSession)?
     let id = UUID()
     let transcribe: @Sendable ([Float], NativeAbortToken, Bool) throws -> TranscriptionClientResult
 }
@@ -105,6 +106,30 @@ actor TranscribeTranscriptionClient: WhisperCppTranscribing {
         self.loadEvent = loadEvent
         let speechDetector = SileroSpeechDetector()
         self.detectConfidentSpeech = detectConfidentSpeech ?? { speechDetector.containsConfidentSpeech($0) }
+    }
+
+    func stream(model: ModelManifestModel, packets: DictationStream.Packets, preview: DictationPreview?) async throws -> TranscriptionClientResult {
+        let key = identity(model)
+        guard model.backendKind == .gigaAM, !inactive.contains(key), let context = contexts[key],
+            let begin = context.beginStream
+        else { throw TranscribeError.incompatibleModel }
+        owners[key, default: 0] += 1
+        defer { releaseOwner(key, context: context) }
+        let token = NativeAbortToken()
+        let gate = gate
+        let result = try await withTaskCancellationHandler {
+            let session = try await gate.run { try await Self.runNative { try begin(token) }.get() }
+            for await packet in packets {
+                try Task.checkCancellation()
+                try await gate.run { try await Self.runNative { try session.feed(packet, preview: preview) }.get() }
+            }
+            try Task.checkCancellation()
+            return try await gate.run { try await Self.runNative { try session.finish() }.get() }
+        } onCancel: {
+            token.cancel()
+        }
+        if let diagnostics = result.executionDiagnostics { diagnosticsStore.update(modelID: model.id, diagnostics: diagnostics) }
+        return result
     }
 
     func prepareTranscription(model: ModelManifestModel, decodingProfile: LocalDecodingProfile) async throws -> PreparedTranscription {

@@ -6,6 +6,7 @@ nonisolated final class MicrophoneSourceSession: @unchecked Sendable {
     typealias Sink = @Sendable (AVAudioPCMBuffer) throws -> Void
     private let mono: PCMStreamConverter?
     private let raw: PCMStreamConverter
+    private let rawStream: DictationStream?
     private let onRaw: Sink
     private let meter: LiveRecordingMeter
     private let suppression: MicrophoneSuppressionWorker?
@@ -31,6 +32,7 @@ nonisolated final class MicrophoneSourceSession: @unchecked Sendable {
         denoiser: (any MicrophoneDenoising)?,
         meter: LiveRecordingMeter,
         onProcessed: Sink? = nil,
+        dictationStream: DictationStream? = nil,
         onRaw: @escaping Sink,
         onFailure: @escaping @Sendable () -> Void,
         now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
@@ -46,12 +48,14 @@ nonisolated final class MicrophoneSourceSession: @unchecked Sendable {
         self.onRaw = onRaw
         self.onFailure = onFailure
         self.meter = meter
+        rawStream = denoiser == nil ? dictationStream : nil
         suppression = denoiser.flatMap {
             do {
                 return try MicrophoneSuppressionWorker(
                     stream: $0.makeStream(sampleRate: deviceMono.sampleRate), meter: meter,
-                    sink: onProcessed, limit: maxPendingBuffers)
+                    sink: onProcessed, dictationStream: dictationStream, limit: maxPendingBuffers)
             } catch {
+                dictationStream?.cancel()
                 AppLogger.info("Microphone suppression unavailable: \(error.localizedDescription)")
                 return nil
             }
@@ -141,6 +145,9 @@ nonisolated final class MicrophoneSourceSession: @unchecked Sendable {
     private func writeRaw(_ buffer: AVAudioPCMBuffer) throws {
         guard buffer.frameLength > 0 else { return }
         try onRaw(buffer)
+        if let rawStream, let data = buffer.floatChannelData?[0] {
+            rawStream.append(Array(UnsafeBufferPointer(start: data, count: Int(buffer.frameLength))))
+        }
         writtenFrames += Int(buffer.frameLength)
     }
 
@@ -186,16 +193,18 @@ nonisolated private final class MicrophoneSuppressionWorker: @unchecked Sendable
     private let stream: any MicrophoneDenoisingStream
     private let meter: LiveRecordingMeter
     private let sink: MicrophoneSourceSession.Sink?
+    private let dictationStream: DictationStream?
     private var samples: [Float] = []
     private var emitted = 0
 
     init(
         stream: any MicrophoneDenoisingStream, meter: LiveRecordingMeter,
-        sink: MicrophoneSourceSession.Sink?, limit: Int
+        sink: MicrophoneSourceSession.Sink?, dictationStream: DictationStream?, limit: Int
     ) {
         self.stream = stream
         self.meter = meter
         self.sink = sink
+        self.dictationStream = dictationStream
         self.limit = limit
     }
 
@@ -226,6 +235,7 @@ nonisolated private final class MicrophoneSuppressionWorker: @unchecked Sendable
             invalid = true
             return true
         }
+        dictationStream?.cancel()
         if report { AppLogger.info("Microphone suppression discarded: \(reason)") }
     }
 
@@ -233,6 +243,10 @@ nonisolated private final class MicrophoneSuppressionWorker: @unchecked Sendable
         guard !output.isEmpty else { return }
         guard output.allSatisfy(\.isFinite) else { throw RNNoiseOutputConditionerError.nonFiniteSample }
         meter.ingest(samples: output, sampleRate: 16_000)
+        if let dictationStream {
+            // Whole-recording attenuation depends on future peaks. Fall back if it is required.
+            if output.contains(where: { abs($0) > 1 }) { dictationStream.cancel() } else { dictationStream.append(output) }
+        }
         samples.append(contentsOf: output)
         if sink != nil && samples.count >= 16_000 * 60 { _ = try flush() }
     }

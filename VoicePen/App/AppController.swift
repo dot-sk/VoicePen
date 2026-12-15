@@ -1096,6 +1096,7 @@ final class AppController: ObservableObject {
 
     @discardableResult
     func stopRecordingAndProcess(releasedAt: ContinuousClock.Instant = .now) -> Task<Void, Never>? {
+        pipeline.endPreview()
         if dictationRuntimeState == .starting, let recordingStartTask {
             pendingStopAfterRecordingStart = pendingStopAfterRecordingStart ?? releasedAt
             recordingStartTask.cancel()
@@ -1172,7 +1173,7 @@ final class AppController: ObservableObject {
     }
 
     func showRecordingOverlay() {
-        overlay.show(.recording(startedAt: Date(), level: nil))
+        overlay.show(.recording)
     }
 
     func showTranscribingOverlay() {

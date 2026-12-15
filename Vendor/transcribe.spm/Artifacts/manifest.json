@@ -2,7 +2,7 @@
   "acceptance": "unaccepted",
   "build_inputs": {
     "compiler": "AppleClang 21.0.0.21000401",
-    "compiler_configuration_sha256": "dbf08cdfd5b13efbbc0febe5334e80df32907d414ad6d384e16376c237a05620",
+    "compiler_configuration_sha256": "09b60e964bd008fd35f604740ffec89221d6ba6700ab8009a6b26044a78e2953",
     "flags": {
       "GGML_METAL_EMBED_LIBRARY": true,
       "TRANSCRIBE_BUILD_SHARED": false,
@@ -32,7 +32,7 @@
     "VoicePenGigaAM.framework/Versions/A/Headers/transcribe/whisper.h": "1edaab9c696f534eaa2b84c32d2f897795e10061b81f04d70a00301d23e9ede5",
     "VoicePenGigaAM.framework/Versions/A/Modules/module.modulemap": "a05b75eda59661130747fc6c96007d852fbfa10a4b460380725dedfc5ff62432",
     "VoicePenGigaAM.framework/Versions/A/Resources/Info.plist": "7928f84b3c1e041e4d5347485d163fe70bbef4f5ea483fd65eef8133d8ae348a",
-    "VoicePenGigaAM.framework/Versions/A/VoicePenGigaAM": "fc2edcbae43fb115f46022cdc4afa577aedca262da341ffc5596cf63b21d0da9",
+    "VoicePenGigaAM.framework/Versions/A/VoicePenGigaAM": "305924b9b77d9105d121aaf76f1ecc49cb6d7da4e95e85687d34e9d5799fcc3d",
     "VoicePenGigaAM.xcframework/Info.plist": "e86de8efc928d1fce3ad793c3777fc77b8562ddc78eafb210d588bd2bfb44d4c",
     "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Headers/transcribe.abihash": "9229877283c466d0a5ea8e7a4571dd172d202ead11dbff6e226d35bd93044df9",
     "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Headers/transcribe.h": "e742a516e87e646226be331731d6735ec28e7f015a31af96c513a85168fcd1a6",
@@ -48,7 +48,7 @@
     "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Headers/transcribe/whisper.h": "1edaab9c696f534eaa2b84c32d2f897795e10061b81f04d70a00301d23e9ede5",
     "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Modules/module.modulemap": "a05b75eda59661130747fc6c96007d852fbfa10a4b460380725dedfc5ff62432",
     "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/Resources/Info.plist": "7928f84b3c1e041e4d5347485d163fe70bbef4f5ea483fd65eef8133d8ae348a",
-    "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/VoicePenGigaAM": "fc2edcbae43fb115f46022cdc4afa577aedca262da341ffc5596cf63b21d0da9",
+    "VoicePenGigaAM.xcframework/macos-arm64/VoicePenGigaAM.framework/Versions/A/VoicePenGigaAM": "305924b9b77d9105d121aaf76f1ecc49cb6d7da4e95e85687d34e9d5799fcc3d",
     "dependencies.txt": "e97f22aee6588037bf77ef61b7433d8c857f989d7c83248ee11de7795b6ad0a4",
     "exports.txt": "28ab7c22fb2d22b821751ea3925a30f26428611ca6b10580627111844b334e02",
     "licenses/LICENSE.ggml": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d",
@@ -117,6 +117,10 @@
       {
         "path": "0002-v4-evidence.patch",
         "sha256": "37939162e38fdd936955293f3eb54fd482907cb0621ba0a9b2ca5a7142b65e2d"
+      },
+      {
+        "path": "0003-gigaam-streaming.patch",
+        "sha256": "543229e004f062d19636a595c6901b210e1d7a75e47a4f51b70003c1e0e88e64"
       }
     ],
     "upstream": {
