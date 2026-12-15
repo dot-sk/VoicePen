@@ -1,0 +1,60 @@
+name: Retry Sparkle deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_run:
+        description: Run ID of the tagged Release workflow
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  pages: write
+  id-token: write
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: github-pages
+    timeout-minutes: 5
+    steps:
+      - uses: actions/github-script@v8
+        env:
+          RELEASE_RUN: ${{ inputs.release_run }}
+        with:
+          script: |
+            const repo = context.repo
+            const run_id = Number(process.env.RELEASE_RUN)
+            if (!Number.isSafeInteger(run_id) || run_id <= 0) throw new Error('Invalid run ID')
+            const { data: run } = await github.rest.actions.getWorkflowRun({ ...repo, run_id })
+            const { data: releases } = await github.rest.repos.listReleases({ ...repo, per_page: 100 })
+            const latest = releases.find(r => !r.draft && /^v\d+\./.test(r.tag_name) &&
+              r.assets.some(a => a.name === 'VoicePen-macOS-unsigned.zip' && a.state === 'uploaded'))
+            if (!latest || run.path !== '.github/workflows/release.yml' || run.event !== 'push' ||
+                run.status !== 'completed' || run.head_branch !== latest.tag_name) {
+              throw new Error('Expected the tagged release run for the newest published app')
+            }
+            const { data: tag } = await github.rest.git.getRef({ ...repo, ref: 'tags/' + latest.tag_name })
+            if (tag.object.sha !== run.head_sha) throw new Error('Release commit mismatch')
+            const { data } = await github.rest.actions.listWorkflowRunArtifacts({ ...repo, run_id, name: 'github-pages' })
+            if (data.total_count !== 1 || data.artifacts[0].expired) throw new Error('Expected one retained Pages artifact')
+
+            const endpoint = '/repos/{owner}/{repo}/pages/deployments'
+            const { data: deployment } = await github.request('POST ' + endpoint, {
+              ...repo, artifact_id: data.artifacts[0].id, pages_build_version: run.head_sha,
+              oidc_token: await core.getIDToken()
+            })
+            const id = deployment.id || deployment.status_url?.split('/').pop() || run.head_sha
+            for (let attempt = 0; attempt < 48; attempt++) {
+              await new Promise(resolve => setTimeout(resolve, 5000))
+              const { data: result } = await github.request('GET ' + endpoint + '/{id}', { ...repo, id })
+              core.info(result.status)
+              if (result.status === 'succeed') return
+              if (['deployment_failed', 'deployment_cancelled', 'failed', 'cancelled'].includes(result.status)) {
+                throw new Error('Pages deployment ' + result.status)
+              }
+            }
+            throw new Error('Pages deployment timed out')
