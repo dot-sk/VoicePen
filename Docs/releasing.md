@@ -121,3 +121,11 @@ make package
 ```
 
 The app is unsigned. First launch still requires **right-click -> Open**.
+
+## Retry a failed Pages deployment
+
+If the signed ZIP is already published and the tagged Release run retained its
+`github-pages` artifact, use **Retry Sparkle deployment** on `main` with that
+run's numeric ID. Verify the archive signature and feed version first. The retry
+uses the retained artifact for the newest published app without changing its
+tag or release. Check the live appcast after deployment.
