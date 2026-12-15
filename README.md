@@ -59,6 +59,12 @@ make build
 make run
 ```
 
+Local Debug builds use the project's Xcode DerivedData and signing settings.
+Run `make app-path` to print the bundle path. Release, packaging, CI and hosted
+integration tests use `/private/tmp/VoicePenDerivedData` by default. Set
+`DERIVED_DATA` to select a separate unsigned build directory.
+`make clean-derived` only removes the default isolated directory.
+
 Run tests:
 
 ```bash

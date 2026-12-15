@@ -64,9 +64,8 @@ plist_value() {
   /usr/libexec/PlistBuddy -c "Print $key" "$app_info_plist"
 }
 
-sign_update_path="$(find_sign_update)"
-if [[ -z "$sign_update_path" || ! -x "$sign_update_path" ]]; then
-  echo "Sparkle sign_update tool was not found. Run make resolve-packages first." >&2
+if ! sign_update_path="$(find_sign_update)" || [[ -z "$sign_update_path" || ! -x "$sign_update_path" ]]; then
+  echo "Sparkle sign_update tool was not found. Run make resolve-packages CONFIGURATION=Release first." >&2
   exit 1
 fi
 
