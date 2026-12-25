@@ -1,12 +1,12 @@
 import Compression
 import Foundation
 
-struct StoredTextComponent {
+nonisolated struct StoredTextComponent {
     var plainText: String
     var compressedText: Data?
 }
 
-struct StoredTextPayload {
+nonisolated struct StoredTextPayload {
     var format: String
     var components: [StoredTextComponent]
     var missingCompressedPayloadError: () -> Error
@@ -91,13 +91,13 @@ struct StoredHistoryText {
     var isEvicted: Bool = false
 }
 
-enum VoiceHistoryTextStorageFormat {
+nonisolated enum VoiceHistoryTextStorageFormat {
     static let plain = "plain"
     static let zlib = "zlib"
     static let evicted = "evicted"
 }
 
-enum VoiceHistoryTextCompressor {
+nonisolated enum VoiceHistoryTextCompressor {
     private static let algorithm = COMPRESSION_ZLIB
     private static let maximumDecompressedBytes = 128 * 1024 * 1024
 
@@ -145,9 +145,11 @@ enum VoiceHistoryTextCompressor {
                 throw VoiceHistoryStoreError.decompressionFailed
             }
 
-            var destinationSize = max(256, data.count * 4)
+            // A completely filled buffer may be a truncated prefix. Reserve one byte to detect overflow at the limit.
+            let capacityLimit = maximumDecompressedBytes + 1
+            var destinationSize = min(capacityLimit, max(256, data.count * 4))
 
-            while destinationSize <= maximumDecompressedBytes {
+            while true {
                 var destination = [UInt8](repeating: 0, count: destinationSize)
                 let decompressedSize = destination.withUnsafeMutableBufferPointer { destinationBuffer in
                     compression_decode_buffer(
@@ -160,14 +162,14 @@ enum VoiceHistoryTextCompressor {
                     )
                 }
 
-                if decompressedSize > 0 {
+                guard decompressedSize > 0 else { throw VoiceHistoryStoreError.decompressionFailed }
+                if decompressedSize < destinationSize {
                     return Data(destination.prefix(decompressedSize))
                 }
 
-                destinationSize *= 2
+                guard destinationSize < capacityLimit else { throw VoiceHistoryStoreError.decompressionFailed }
+                destinationSize = min(capacityLimit, destinationSize * 2)
             }
-
-            throw VoiceHistoryStoreError.decompressionFailed
         }
 
         guard let text = String(data: decompressedData, encoding: .utf8) else {

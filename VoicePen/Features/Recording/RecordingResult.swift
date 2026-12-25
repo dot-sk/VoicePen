@@ -7,6 +7,7 @@ nonisolated struct RecordingResult: Equatable, Sendable {
     var writtenFrameCount: Int?
     var sampleRate: Double = 16_000
     var processedSamples: [Float]?
+    var inputDeviceName: String?
 
     var duration: TimeInterval {
         if let writtenFrameCount, sampleRate > 0 {

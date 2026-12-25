@@ -37,18 +37,19 @@ final class GlassMainWindow: NSWindow {
             return
         }
 
-        let spacing = max(
+        let nativeSpacing = max(
             miniaturize.frame.minX - close.frame.minX,
             zoom.frame.minX - miniaturize.frame.minX
         )
-        guard spacing > 0 else {
+        guard nativeSpacing > 0 else {
             return
         }
 
+        let spacing = min(nativeSpacing, close.frame.width + MainWindowGlassSidebarMetrics.trafficLightGap)
         let layout = MainWindowTrafficLightLayout.layout(
             buttonHeight: close.frame.height,
             buttonSpacing: spacing,
-            leadingInset: MainWindowGlassSidebarMetrics.trafficLightLeadingInset,
+            leadingInset: (MainWindowGlassSidebarMetrics.columnWidth - close.frame.width) / 2 - spacing,
             topInset: MainWindowGlassSidebarMetrics.trafficLightTopInset
         )
 

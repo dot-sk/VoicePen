@@ -277,7 +277,6 @@ nonisolated private final class AudioInputDeviceSnapshotObservation:
     private let system: CoreAudioInputDeviceSystem
     private let handler: @MainActor @Sendable (AudioInputDeviceSnapshot) -> Void
     private let lock = NSLock()
-    private var lastSnapshot: AudioInputDeviceSnapshot
     private var systemObservation: AudioInputDeviceObservation?
     private var isCancelled = false
     private var isRefreshScheduled = false
@@ -290,7 +289,6 @@ nonisolated private final class AudioInputDeviceSnapshotObservation:
         self.snapshotProvider = snapshotProvider
         self.system = system
         self.handler = handler
-        self.lastSnapshot = snapshotProvider()
     }
 
     deinit {
@@ -347,28 +345,15 @@ nonisolated private final class AudioInputDeviceSnapshotObservation:
         }
     }
 
-    private func emitScheduledRefresh() {
-        lock.lock()
-        guard !isCancelled else {
+    @MainActor private func emitScheduledRefresh() {
+        let cancelled = lock.withLock {
             isRefreshScheduled = false
-            lock.unlock()
-            return
+            return isCancelled
         }
-        isRefreshScheduled = false
-        lock.unlock()
-
+        guard !cancelled else { return }
         let snapshot = snapshotProvider()
-        lock.lock()
-        guard !isCancelled, snapshot != lastSnapshot else {
-            lock.unlock()
-            return
-        }
-        lastSnapshot = snapshot
-        lock.unlock()
-
-        Task { @MainActor in
-            handler(snapshot)
-        }
+        guard !lock.withLock({ isCancelled }) else { return }
+        handler(snapshot)
     }
 }
 

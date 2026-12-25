@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+app=${VOICEPEN_APP:-/Applications/VoicePen.app}
+exec "$app/Contents/MacOS/VoicePen" --cli "$@"

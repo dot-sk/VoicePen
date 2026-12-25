@@ -39,8 +39,12 @@ struct VoicePenStatusMenuModel: Equatable {
     let pushToTalkHotkeyHint: String
     let selectedTranscriptionLanguageCode: String
     let languageOptions: [VoicePenMenuLanguageOption]
-    let menuBarSystemImage: String
-    let usesMeetingRecordingTint: Bool
+
+    enum Status: Equatable {
+        case idle, dictating, processing, needsAttention, recordingMeeting
+    }
+
+    let status: Status
 
     init(
         appState: VoicePenMenuStatusAppState,
@@ -66,13 +70,22 @@ struct VoicePenStatusMenuModel: Equatable {
         self.pushToTalkHotkeyHint = pushToTalkHotkeyHint
         self.selectedTranscriptionLanguageCode = selectedTranscriptionLanguageCode
         self.languageOptions = languageOptions
-        self.menuBarSystemImage = Self.menuBarSystemImage(
-            appState: appState,
-            isDictationStarting: isDictationStarting,
-            isDictationRecording: isDictationRecording,
-            isDictationTranscribing: isDictationTranscribing
-        )
-        self.usesMeetingRecordingTint = appState == .meetingRecording
+
+        switch appState {
+        case .meetingRecording:
+            status = .recordingMeeting
+        case _ where isDictationStarting || isDictationRecording:
+            status = .dictating
+        case _ where isDictationTranscribing:
+            status = .processing
+        case .starting, .ready:
+            status = .idle
+        case .meetingProcessing, .downloadingModel, .preparingModel:
+            status = .processing
+        case .missingMicrophonePermission, .missingAccessibilityPermission,
+            .missingSystemAudioPermission, .missingModel, .error:
+            status = .needsAttention
+        }
     }
 
     var showsDictationCommands: Bool {
@@ -126,44 +139,6 @@ struct VoicePenStatusMenuModel: Equatable {
         items.append(.quit)
 
         return items
-    }
-
-    private static func menuBarSystemImage(
-        appState: VoicePenMenuStatusAppState,
-        isDictationStarting: Bool,
-        isDictationRecording: Bool,
-        isDictationTranscribing: Bool
-    ) -> String {
-        if appState == .meetingRecording || isDictationStarting || isDictationRecording {
-            "record.circle.fill"
-        } else if isDictationTranscribing {
-            "waveform"
-        } else if showsProcessingIcon(for: appState) {
-            "waveform"
-        } else if showsWarningIcon(for: appState) {
-            "exclamationmark.triangle.fill"
-        } else {
-            "mic.fill"
-        }
-    }
-
-    private static func showsProcessingIcon(for appState: VoicePenMenuStatusAppState) -> Bool {
-        switch appState {
-        case .meetingProcessing, .downloadingModel, .preparingModel:
-            return true
-        default:
-            return false
-        }
-    }
-
-    private static func showsWarningIcon(for appState: VoicePenMenuStatusAppState) -> Bool {
-        switch appState {
-        case .missingMicrophonePermission, .missingAccessibilityPermission,
-            .missingSystemAudioPermission, .missingModel, .error:
-            return true
-        default:
-            return false
-        }
     }
 }
 

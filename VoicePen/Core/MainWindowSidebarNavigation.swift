@@ -8,14 +8,13 @@ enum VoicePenSettingsSection: String, CaseIterable, Identifiable, Hashable, Send
     case dictionary
     case meetings
     case history
-    case about
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .general:
-            return "Home"
+            return "Activity"
         case .model:
             return "Models"
         case .modes:
@@ -27,31 +26,14 @@ enum VoicePenSettingsSection: String, CaseIterable, Identifiable, Hashable, Send
         case .meetings:
             return "Meetings"
         case .history:
-            return "Sessions"
-        case .about:
-            return "About"
+            return "Dictations"
         }
     }
 
-    var systemImage: String {
-        switch self {
-        case .general:
-            return "house"
-        case .model:
-            return "sparkles"
-        case .modes:
-            return "terminal"
-        case .config:
-            return "slider.horizontal.3"
-        case .dictionary:
-            return "text.book.closed"
-        case .meetings:
-            return "person.2.wave.2"
-        case .history:
-            return "mic"
-        case .about:
-            return "info.circle"
-        }
+    var navigationHelp: String {
+        if self == .config { return "\(title) (⌘,)" }
+        guard let index = MainWindowSidebarNavigation.shortcuts.firstIndex(where: { $0.section == self }) else { return title }
+        return "\(title) (⌘\(index + 1))"
     }
 }
 
@@ -59,6 +41,11 @@ struct MainWindowSidebarSectionGroups: Equatable, Sendable {
     let primary: [VoicePenSettingsSection]
     let settings: [VoicePenSettingsSection]
     let bottom: [VoicePenSettingsSection]
+
+    func restoring(_ previous: VoicePenSettingsSection?) -> VoicePenSettingsSection {
+        guard let previous, (primary + settings + bottom).contains(previous) else { return .general }
+        return previous
+    }
 
     static func make(modesFeatureEnabled: Bool) -> MainWindowSidebarSectionGroups {
         var settings: [VoicePenSettingsSection] = [
@@ -68,10 +55,9 @@ struct MainWindowSidebarSectionGroups: Equatable, Sendable {
         if modesFeatureEnabled {
             settings.append(.modes)
         }
-        settings.append(.about)
 
         return MainWindowSidebarSectionGroups(
-            primary: [.general, .meetings, .history],
+            primary: [.meetings, .history, .general],
             settings: settings,
             bottom: [.config]
         )
@@ -79,27 +65,19 @@ struct MainWindowSidebarSectionGroups: Equatable, Sendable {
 }
 
 enum MainWindowSidebarNavigation {
-    static func systemImage(
+    static func meetingStatusImage(
         for section: VoicePenSettingsSection,
         showsMeetingRecordingPanel: Bool,
         meetingRecordingSystemImage: String
-    ) -> String {
-        if section == .meetings, showsMeetingRecordingPanel {
-            return meetingRecordingSystemImage
-        }
-        return section.systemImage
+    ) -> String? {
+        section == .meetings && showsMeetingRecordingPanel ? meetingRecordingSystemImage : nil
     }
 
+    static let shortcuts: [(section: VoicePenSettingsSection, codes: [UInt16])] = [
+        (.general, [18, 83]), (.meetings, [19, 84]), (.history, [20, 85])
+    ]
+
     static func sectionForKeyboardShortcut(keyCode: UInt16) -> VoicePenSettingsSection? {
-        switch keyCode {
-        case 18, 83:
-            return .general
-        case 19, 84:
-            return .meetings
-        case 20, 85:
-            return .history
-        default:
-            return nil
-        }
+        shortcuts.first { $0.codes.contains(keyCode) }?.section
     }
 }

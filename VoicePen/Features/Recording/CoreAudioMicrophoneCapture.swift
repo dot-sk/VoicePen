@@ -5,6 +5,7 @@ import Foundation
 
 nonisolated protocol CoreAudioMicrophoneCapturing: AnyObject, Sendable {
     var inputFormat: AVAudioFormat { get }
+    var inputDeviceName: String? { get }
     var isPrepared: Bool { get }
     func prepare() throws
     func start(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws
@@ -14,6 +15,7 @@ nonisolated protocol CoreAudioMicrophoneCapturing: AnyObject, Sendable {
 }
 
 extension CoreAudioMicrophoneCapturing {
+    nonisolated var inputDeviceName: String? { nil }
     nonisolated func invalidatePreparedState() { teardown() }
 }
 
@@ -234,6 +236,10 @@ nonisolated final class CoreAudioMicrophoneCapture: CoreAudioMicrophoneCapturing
         lock.lock()
         defer { lock.unlock() }
         return isPreparedValue
+    }
+
+    var inputDeviceName: String? {
+        lock.withLock { preparedDevice?.name }
     }
 
     var captureDiagnostics: MicrophoneCaptureDiagnostics {

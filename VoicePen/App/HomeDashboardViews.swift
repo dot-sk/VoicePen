@@ -1,5 +1,39 @@
-import Foundation
+import AppKit
+import Combine
 import SwiftUI
+import UniformTypeIdentifiers
+
+struct HomeDashboardStats {
+    let usage: VoiceTranscriptionUsageStats
+    init(stats: VoiceTranscriptionUsageStats) { usage = stats }
+}
+
+private func compact(_ seconds: Double) -> String {
+    HomeDashboardFormatting.compactClock(abs(seconds))
+}
+
+private func comparisonTime(_ seconds: TimeInterval) -> String {
+    if seconds != 0 && abs(seconds) < 1 {
+        return "\(Int((abs(seconds) * 1000).rounded())) ms"
+    }
+    return Duration.seconds(abs(seconds).rounded()).formatted(
+        .units(allowed: [.hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 2)
+    )
+}
+
+private func pace(_ speed: Double?) -> String {
+    speed.map { $0.formatted(.number.precision(.fractionLength(0))) + " wpm" } ?? "—"
+}
+
+private func difference(_ value: Int, _ baseline: Int) -> String {
+    guard let delta = DictationActivity.change(value, from: baseline) else { return "No prior baseline" }
+    return (delta > 0 ? "+" : "") + delta.formatted(.number.precision(.fractionLength(0))) + "%"
+}
+
+private func period(_ days: [DictationActivity.Day]) -> String {
+    guard let first = days.first, let last = days.last else { return "Last 30 days" }
+    return HomeDashboardDateRangeFormatter.monthDayRangeText(from: first.date, to: last.date)
+}
 
 struct HomeDashboardView: View {
     let stats: HomeDashboardStats
@@ -7,165 +41,617 @@ struct HomeDashboardView: View {
     let pushToTalkHint: String
     let statusAction: HomeStatusAction?
     let performStatusAction: (VoicePenSettingsSection) -> Void
+    @ObservedObject var settingsStore: AppSettingsStore
+    var meetingHistoryStore: MeetingHistoryStore?
 
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var activityRange: HomeActivityRange = .sevenDay
+    @Environment(\.voicePenTheme) private var theme
+    @State private var testTyping = false
+    @State private var share: ActivitySnapshot?
+    @State private var rateError: String?
+    @State private var sliderValue: Int?
 
-    private let dashboardGap: CGFloat = 16
-    private let metricCardHeight: CGFloat = 132
-    private let metricGridGap: CGFloat = 16
-    private let metricGridWidth: CGFloat = 520
-    private let analyticsRowHeight: CGFloat = 320
-
-    private var theme: StatsTheme {
-        StatsTheme.resolve(colorScheme)
-    }
-
-    private var topRowHeight: CGFloat {
-        (metricCardHeight * 2) + metricGridGap
-    }
+    private var report: DictationActivity { stats.usage.report }
+    private var rate: Int { sliderValue ?? settingsStore.typingWordsPerMinute }
+    private var comparison: DictationActivity.TimeEstimate? { report.timeEstimate(rate: rate) }
 
     var body: some View {
-        GeometryReader { proxy in
-            let contentWidth = max(0, min(proxy.size.width, 1_260) - 68)
-            let usesCompactLayout = contentWidth < 980
-
-            ScrollView {
-                dashboardContent(usesCompactLayout: usesCompactLayout)
-                    .padding(.horizontal, 34)
-                    .padding(.top, 22)
-                    .padding(.bottom, 30)
-                    .frame(maxWidth: 1_260)
-                    .frame(maxWidth: .infinity)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                HomeStatusStrip(
+                    appState: appState, pushToTalkHint: pushToTalkHint, action: statusAction,
+                    performAction: performStatusAction, theme: theme)
+                if report.current.hasDictations {
+                    highlights
+                } else {
+                    ContentUnavailableView(
+                        "No dictations in the last 30 complete days", systemImage: "calendar",
+                        description: Text("Use \(pushToTalkHint) in any app. Today's totals appear in the report tomorrow."))
+                }
+                if !report.days.isEmpty {
+                    Divider()
+                    ContributionCalendar(report: report)
+                    Divider()
+                    recap
+                }
+                if report.current.hasDictations {
+                    Divider()
+                    HourDistribution(hours: report.hours)
+                    Divider()
+                    lengthBreakdown
+                }
+                Divider()
+                estimate
+                if report.current.hasDictations {
+                    Divider()
+                    latency
+                }
+                if let meetingHistoryStore {
+                    MeetingUsageLine(store: meetingHistoryStore)
+                }
+                Divider()
+                milestones
             }
+            .padding(.horizontal, 30)
+            .padding(.vertical, 16)
+            .frame(maxWidth: 1120, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
         .background(theme.background)
+        .sheet(isPresented: $testTyping) { TypingTest(commit: saveRate) }
+        .sheet(item: $share) { ActivityShare(snapshot: $0) }
     }
 
-    private func dashboardContent(usesCompactLayout: Bool) -> some View {
-        VStack(alignment: .leading, spacing: dashboardGap) {
-            HomeStatusStrip(
-                appState: appState,
-                pushToTalkHint: pushToTalkHint,
-                action: statusAction,
-                performAction: performStatusAction,
-                theme: theme
+    private var highlights: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            HStack {
+                Text(period(Array(report.days.suffix(30))))
+                Text("·  \(report.activeDays) / 30 active days")
+                Spacer()
+                Text("\(report.current.count) dictations (\(difference(report.current.count, report.previous.count)))")
+                Button("Share PNG") { share = ActivitySnapshot(report: report, rate: rate) }
+            }
+            .foregroundStyle(.secondary)
+            HStack(alignment: .top, spacing: 20) {
+                metric("Words dictated", report.current.words.formatted(), difference(report.current.words, report.previous.words) + " vs. previous 30 days")
+                Divider()
+                metric("Dictation pace", pace(report.current.pace), "Previously " + pace(report.previous.pace))
+                Divider()
+                let net = comparison?.netSeconds
+                metric((net ?? 0) < 0 ? "Est. extra time" : "Est. time saved", net.map(comparisonTime) ?? "—", "At \(rate) typed wpm")
+            }
+        }
+    }
+
+    private func metric(_ title: String, _ amount: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+            Text(amount).font(.system(size: 34, weight: .semibold)).tracking(-1).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.65)
+            Text(detail).font(.callout).foregroundStyle(.secondary)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var recap: some View {
+        let words = report.lastWeek.reduce(0) { $0 + $1.totals.words }
+        let prior = report.previousWeek.reduce(0) { $0 + $1.totals.words }
+        let count = report.lastWeek.reduce(0) { $0 + $1.totals.count }
+        let seconds = report.lastWeek.reduce(0.0) { $0 + $1.totals.seconds }
+        let best = report.priorBest?.totals.words ?? 0
+        return HStack(alignment: .top, spacing: 24) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Weekly recap · \(period(report.lastWeek))").font(.headline)
+                Text("\(words) words   \(difference(words, prior))").font(.title2.weight(.semibold))
+                Text("\(count) dictations · \(compact(seconds)) · \(report.lastWeek.filter { $0.totals.hasDictations }.count) active days")
+                Text("Previous week · \(prior) words").foregroundStyle(.secondary)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    PixelCup().fill(Color.orange).frame(width: 17, height: 17)
+                    Text("Personal best").font(.headline)
+                }
+                if report.today > best {
+                    Text("\(report.today) words today").font(.title2.weight(.semibold))
+                    Text("New daily record")
+                } else if let record = report.priorBest {
+                    Text("\(best) words").font(.title2.weight(.semibold))
+                    Text("\(report.today) today · \(best - report.today + 1) to set a new record")
+                    Text(record.date, style: .date).foregroundStyle(.secondary)
+                } else {
+                    Text("No personal record yet")
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var lengthBreakdown: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Short phrases or longer thoughts?").font(.headline)
+            Text(
+                "\((Double(report.bands[0].count + report.bands[1].count) / Double(report.current.count)).formatted(.percent.precision(.fractionLength(0)))) of dictations last up to 15 seconds."
             )
-
-            topDashboardRow(usesCompactLayout: usesCompactLayout)
-
-            analyticsDashboardRow(usesCompactLayout: usesCompactLayout)
-
-            MilestoneCard(
-                milestone: stats.nextMilestone,
-                theme: theme
-            )
+            Grid(alignment: .trailing, horizontalSpacing: 22, verticalSpacing: 7) {
+                GridRow {
+                    Text("Duration").gridColumnAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Dictations")
+                    Text("Words")
+                    Text("Pace")
+                    Text("Words / take")
+                }.foregroundStyle(.secondary)
+                ForEach(report.bands.indices, id: \.self) { i in
+                    let band = report.bands[i]
+                    GridRow {
+                        Text(["≤ 5 s", "5–15 s", "15–30 s", "Over 30 s"][i])
+                        Text(band.count.formatted())
+                        Text(band.words.formatted())
+                        Text(pace(band.pace))
+                        Text(band.hasDictations ? (Double(band.words) / Double(band.count)).formatted(.number.precision(.fractionLength(1))) : "—")
+                    }
+                }
+            }.monospacedDigit()
         }
     }
 
-    @ViewBuilder
-    private func topDashboardRow(usesCompactLayout: Bool) -> some View {
-        if usesCompactLayout {
-            VStack(alignment: .leading, spacing: dashboardGap) {
-                WeeklyHeroCard(stats: stats, theme: theme)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: topRowHeight)
-                metricGrid(columns: 2, theme: theme)
-                    .frame(height: topRowHeight)
+    private var latency: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("How long until the insertion attempt?").font(.headline)
+            HStack {
+                delayMetric("Mean wait", report.meanDelay)
+                delayMetric("Median wait", report.median)
+                delayMetric("90% within", report.p90)
+                VStack(alignment: .leading) {
+                    Text("Mean recording").foregroundStyle(.secondary)
+                    Text((report.current.meanDuration ?? 0).formatted(.number.precision(.fractionLength(1))) + " s").font(.title3.bold())
+                }
             }
-        } else {
-            HStack(alignment: .top, spacing: dashboardGap) {
-                WeeklyHeroCard(stats: stats, theme: theme)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: topRowHeight)
+            Text("Measured from release to insertion attempt · \(report.paired.count) of \(report.current.count) dictations.")
+                .foregroundStyle(.secondary)
+        }
+    }
 
-                metricGrid(columns: 2, theme: theme)
-                    .frame(width: metricGridWidth)
-                    .frame(height: topRowHeight)
+    private func delayMetric(_ title: String, _ delay: Double?) -> some View {
+        VStack(alignment: .leading) {
+            Text(title).foregroundStyle(.secondary)
+            Text(delay.map { ($0 * 1000).formatted(.number.precision(.fractionLength(0))) + " ms" } ?? "—")
+                .font(.title3.bold())
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var estimate: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("How much time does dictation save?")
+                .font(.title2.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            if let comparison {
+                let typing = comparisonTime(comparison.typing)
+                let recording = comparisonTime(comparison.recording)
+                let waiting = comparisonTime(comparison.waiting)
+                let net = comparisonTime(comparison.netSeconds)
+                let result = comparison.netSeconds < 0 ? "−\(net) (extra time)" : "\(net) saved"
+                Text("\(typing) typing − \(recording) recording − \(waiting) waiting ≈ \(result)")
+                    .font(.title3).monospacedDigit()
+            } else {
+                Text("Waiting for a dictation with full timing data.").foregroundStyle(.secondary)
+            }
+            typingControls
+            if let comparison {
+                timeBreakdown(comparison)
             }
         }
     }
 
-    @ViewBuilder
-    private func analyticsDashboardRow(usesCompactLayout: Bool) -> some View {
-        if usesCompactLayout {
-            VStack(alignment: .leading, spacing: dashboardGap) {
-                HomeActivityCard(
-                    range: $activityRange,
-                    stats: stats,
-                    theme: theme
+    private var typingControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Text("Typing speed").accessibilityHidden(true)
+                Slider(value: Binding(get: { Double(rate) }, set: { sliderValue = Int($0.rounded()) }), in: 1...250) { editing in
+                    if !editing { saveRate(rate) }
+                }
+                .accessibilityLabel("Typing speed")
+                .accessibilityValue("\(rate) words per minute")
+                .accessibilityAdjustableAction { saveRate(rate + ($0 == .increment ? 1 : -1)) }
+                .onKeyPress(keys: [.leftArrow, .rightArrow, .downArrow, .upArrow]) { press in
+                    let increase = press.key == .rightArrow || press.key == .upArrow
+                    saveRate(rate + (increase ? 1 : -1))
+                    return .handled
+                }
+                .frame(maxWidth: 320)
+                Text("\(rate) wpm").fontWeight(.semibold).monospacedDigit().accessibilityHidden(true)
+            }
+            Button("Test typing speed") { testTyping = true }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .tint(nil)
+            if let rateError { Text(rateError).foregroundStyle(.red) }
+        }
+    }
+
+    private func timeBreakdown(_ time: DictationActivity.TimeEstimate) -> some View {
+        let scale = max(time.typing, time.recording + time.waiting)
+        return VStack(alignment: .leading, spacing: 8) {
+            GeometryReader { proxy in
+                HStack(spacing: 0) {
+                    theme.blue.frame(width: proxy.size.width * time.recording / scale)
+                        .help("Recording · \(comparisonTime(time.recording))")
+                    theme.activityWaiting.frame(width: proxy.size.width * time.waiting / scale)
+                        .help("Waiting · \(comparisonTime(time.waiting))")
+                }
+            }
+            .frame(height: 8)
+            .background(theme.border)
+            .clipShape(Capsule())
+            .accessibilityHidden(true)
+            HStack(spacing: 8) {
+                Text("Break-even at \(pace(time.breakEvenPace)). Editing time is unknown.")
+                if report.paired.count < report.current.count {
+                    Text("Timing available for \(report.paired.count) of \(report.current.count) dictations.")
+                }
+            }
+            .font(.callout)
+            .foregroundStyle(theme.textSecondary)
+        }
+    }
+
+    private func saveRate(_ value: Int) {
+        sliderValue = nil
+        do {
+            try settingsStore.setTypingWordsPerMinute(value)
+            rateError = nil
+        } catch { rateError = error.localizedDescription }
+    }
+
+    private var milestones: some View {
+        let usage = stats.usage
+        return VStack(alignment: .leading, spacing: 7) {
+            Text("All time · \(usage.totalWordCount) words · \(usage.transcribedSessionCount) dictations").font(.headline)
+            Text("Current streak · \(usage.currentStreakDayCount) days    Best · \(usage.bestStreakDayCount) days")
+            if let next = usage.nextMilestone {
+                Text(
+                    "Next milestone · \(next.title) · \(HomeDashboardFormatting.milestoneValue(next.currentValue, unit: next.unit)) / \(HomeDashboardFormatting.milestoneValue(next.targetValue, unit: next.unit))"
                 )
-                .frame(height: analyticsRowHeight)
+                .foregroundStyle(.secondary)
             }
-        } else {
-            HStack(alignment: .top, spacing: dashboardGap) {
-                HomeActivityCard(
-                    range: $activityRange,
-                    stats: stats,
-                    theme: theme
-                )
-                .frame(maxWidth: .infinity)
-                .frame(height: analyticsRowHeight)
+        }
+    }
+}
+
+private struct MeetingUsageLine: View {
+    let store: MeetingHistoryStore
+    @State private var count = 0
+    @State private var duration = 0.0
+
+    var body: some View {
+        Text("Meeting audio · \(count) meetings · \(compact(duration)) in the last 30 complete days. Excluded from dictation metrics.")
+            .foregroundStyle(.secondary)
+            .onReceive(store.$entries, perform: refresh)
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in refresh(store.entries) }
+            .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in refresh(store.entries) }
+    }
+
+    private func refresh(_ entries: [MeetingHistoryEntry]) {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        guard let start = calendar.date(byAdding: .day, value: -30, to: today) else { return }
+        var matches = 0
+        var seconds = 0.0
+        for entry in entries
+        where (start..<today).contains(entry.createdAt) && entry.status != .failed
+            && entry.duration > 0 && entry.duration.isFinite
+        {
+            matches += 1
+            seconds += entry.duration
+        }
+        count = matches
+        duration = seconds
+    }
+}
+
+nonisolated private struct PixelCup: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let rows = ["011111110", "110111011", "110111011", "011111110", "001111100", "000010000", "000111000", "001111100"]
+        for (y, row) in rows.enumerated() {
+            for (x, pixel) in row.enumerated() where pixel == "1" {
+                path.addRect(
+                    CGRect(
+                        x: CGFloat(x) * rect.width / 9, y: CGFloat(y) * rect.height / 8,
+                        width: rect.width / 9, height: rect.height / 8))
+            }
+        }
+        return path
+    }
+}
+
+private struct ContributionCalendar: View {
+    let report: DictationActivity
+    @State private var byWords = true
+    @State private var selected = 364
+    @State private var hover: Int?
+    @Environment(\.colorScheme) private var scheme
+    @FocusState private var focused: Bool
+    private var color: Color { scheme == .dark ? Color(red: 0.65, green: 0.54, blue: 1) : Color(red: 0.39, green: 0.21, blue: 0.85) }
+    private var days: [DictationActivity.Day] { report.days }
+    private var columns: Int { (days.count + report.leadingBlanks + 6) / 7 }
+
+    private func description(_ day: DictationActivity.Day) -> String {
+        let date = day.date.formatted(date: .abbreviated, time: .omitted)
+        guard day.known else { return date + " · Before saved history" }
+        let count = day.totals.count
+        let words = day.totals.words
+        return "\(date) · \(count) \(count == 1 ? "dictation" : "dictations") · \(words) \(words == 1 ? "word" : "words")" + (day.partial ? " · Partial counts" : "")
+    }
+
+    private func value(_ day: DictationActivity.Day) -> Int { byWords ? day.totals.words : day.totals.count }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Last 365 days").font(.headline)
+                Text("\(days.filter { $0.totals.hasDictations }.count) active days").foregroundStyle(.secondary)
+                Spacer()
+                Picker("Calendar metric", selection: $byWords) {
+                    Text("Words").tag(true)
+                    Text("Dictations").tag(false)
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+            }
+            chart
+            HStack {
+                Text(description(days[hover ?? selected])).monospacedDigit()
+                Spacer()
+                Text("Less")
+                ForEach(0..<5, id: \.self) { i in
+                    Rectangle().fill(i == 0 ? Color.secondary.opacity(0.13) : color.opacity(Double(i) / 4))
+                        .frame(width: 10, height: 10)
+                }
+                Text("More")
+            }.font(.callout)
+            if days.first?.known == false || days.contains(where: \.partial) {
+                Text("Outline · before saved history     Slash · incomplete count").foregroundStyle(.secondary).font(.caption)
             }
         }
     }
 
-    private func metricGrid(columns columnCount: Int, theme: StatsTheme) -> some View {
-        LazyVGrid(
-            columns: Array(
-                repeating: GridItem(.flexible(minimum: 184), spacing: metricGridGap),
-                count: columnCount
-            ),
-            spacing: metricGridGap
-        ) {
-            metricCards(theme: theme)
+    private var chart: some View {
+        let sorted = days.filter { $0.known && !$0.partial }.map(value).filter { $0 > 0 }.sorted()
+        let cuts = sorted.isEmpty ? [] : [1, 2, 3].map { sorted[sorted.count * $0 / 4] }
+        let calendar = Calendar.current
+        let months = calendar.shortMonthSymbols
+        return GeometryReader { proxy in
+            let cell = (proxy.size.width - 34) / CGFloat(columns)
+            let height = (proxy.size.height - 19) / 7
+            Canvas { context, _ in
+                for row in [0, 2, 4, 6] {
+                    let name = ["Mon", "", "Wed", "", "Fri", "", "Sun"][row]
+                    context.draw(
+                        Text(name).font(.caption2).foregroundColor(.secondary),
+                        at: CGPoint(x: 0, y: 19 + height * (CGFloat(row) + 0.5)), anchor: .leading)
+                }
+                for (i, day) in days.enumerated() {
+                    let position = i + report.leadingBlanks
+                    let x = 34 + CGFloat(position / 7) * cell
+                    let y = 19 + CGFloat(position % 7) * height
+                    let rect = CGRect(x: x, y: y, width: cell - 2, height: height - 2)
+                    if calendar.component(.day, from: day.date) == 1, x < proxy.size.width - 21 {
+                        let label = months[calendar.component(.month, from: day.date) - 1]
+                        context.draw(Text(label).font(.caption2).foregroundColor(.secondary), at: CGPoint(x: x, y: 7), anchor: .leading)
+                    }
+                    let amount = value(day)
+                    let level = 1 + cuts.filter { amount > $0 }.count
+                    if day.known {
+                        context.fill(Path(rect), with: .color(amount == 0 ? Color.secondary.opacity(0.13) : color.opacity(Double(level) / 4)))
+                    } else {
+                        context.stroke(Path(rect), with: .color(.secondary.opacity(0.25)))
+                    }
+                    if day.partial {
+                        var slash = Path()
+                        slash.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+                        slash.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+                        context.stroke(slash, with: .color(.primary))
+                    }
+                    if i == (hover ?? selected) {
+                        context.stroke(Path(rect.insetBy(dx: -0.5, dy: -0.5)), with: .color(.primary), lineWidth: 1.5)
+                    }
+                }
+            }
+            .contentShape(Rectangle())
+            .onContinuousHover { phase in
+                if case .active(let p) = phase { hover = index(p, width: cell, height: height) } else { hover = nil }
+            }
+            .onTapGesture { p in
+                if let i = index(p, width: cell, height: height) {
+                    selected = i
+                    focused = true
+                }
+            }
         }
-        .frame(maxHeight: .infinity, alignment: .top)
+        .frame(height: 124)
+        .focusable().focused($focused)
+        .onMoveCommand { direction in
+            hover = nil
+            switch direction {
+            case .left: move(-7)
+            case .right: move(7)
+            case .up: move(-1)
+            case .down: move(1)
+            default: break
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Activity calendar")
+        .accessibilityValue(description(days[selected]))
+        .accessibilityAdjustableAction { move($0 == .increment ? 1 : -1) }
     }
 
-    @ViewBuilder
-    private func metricCards(theme: StatsTheme) -> some View {
-        HomeMetricCard(
-            title: "Words transcribed",
-            value: HomeDashboardFormatting.wordCount(stats.weekWordCount),
-            caption: "This week",
-            symbol: "text.bubble",
-            accent: theme.blue,
-            progress: stats.weekWordProgress,
-            secondaryValue: "\(stats.weekSessionCount.formatted()) sessions"
-        )
-        .frame(height: metricCardHeight)
-        HomeMetricCard(
-            title: "Spoken audio",
-            value: HomeDashboardFormatting.compactClock(stats.weekAudioDuration),
-            caption: "This week",
-            symbol: "waveform",
-            accent: theme.green,
-            progress: stats.weekAudioProgress
-        )
-        .frame(height: metricCardHeight)
-        HomeMetricCard(
-            title: "Active days",
-            value: HomeDashboardFormatting.cardCount(stats.weekActiveDayCount),
-            caption: "Current streak \(HomeDashboardFormatting.cardCount(stats.currentStreakDayCount))",
-            symbol: "calendar.badge.clock",
-            accent: theme.purple,
-            progress: Double(stats.weekActiveDayCount) / 7,
-            miniSegments: MetricMiniSegments(filled: stats.weekActiveDayCount, total: 7),
-            secondaryValue: "Best \(HomeDashboardFormatting.cardCount(stats.bestStreakDayCount)) days"
-        )
-        .frame(height: metricCardHeight)
-        HomeMetricCard(
-            title: "Streak",
-            value: HomeDashboardFormatting.countWithUnit(stats.currentStreakDayCount, singular: "day"),
-            caption: "Current / best",
-            symbol: "flame",
-            accent: theme.orange,
-            progress: stats.streakProgress,
-            secondaryValue:
-                "\(HomeDashboardFormatting.cardCount(stats.currentStreakDayCount)) / \(HomeDashboardFormatting.cardCount(stats.bestStreakDayCount))"
-        )
-        .frame(height: metricCardHeight)
+    private func move(_ step: Int) { selected = min(days.count - 1, max(0, selected + step)) }
+    private func index(_ p: CGPoint, width: CGFloat, height: CGFloat) -> Int? {
+        guard width > 0, height > 0, p.x >= 34, p.y >= 19, p.y < 124 else { return nil }
+        let i = Int((p.x - 34) / width) * 7 + Int((p.y - 19) / height) - report.leadingBlanks
+        return days.indices.contains(i) ? i : nil
+    }
+}
+
+private struct HourDistribution: View {
+    let hours: [DictationActivity.Totals]
+    @State private var words = false
+    @State private var selection: Int?
+    var body: some View {
+        let values = hours.map { words ? $0.words : $0.count }
+        let peak = values.max() ?? 1
+        let index = values.firstIndex(of: peak) ?? 0
+        let hour = selection ?? index
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("When you dictate").font(.headline)
+                Spacer()
+                Picker("Hourly metric", selection: $words) {
+                    Text("Dictations").tag(false)
+                    Text("Words").tag(true)
+                }.pickerStyle(.segmented).labelsHidden().fixedSize().onChange(of: words) { selection = nil }
+            }
+            HStack(alignment: .bottom, spacing: 4) {
+                ForEach(values.indices, id: \.self) { i in
+                    Button {
+                        selection = i
+                    } label: {
+                        VStack(spacing: 5) {
+                            Spacer(minLength: 0)
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(i == hour ? Color.accentColor : Color.secondary.opacity(0.4))
+                                .frame(height: max(1, CGFloat(values[i]) * 80 / CGFloat(max(1, peak))))
+                            Text(String(format: "%02d", i)).font(.caption2.monospacedDigit())
+                        }.frame(maxWidth: .infinity).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("\(i):00 · \(values[i])")
+                    .accessibilityLabel("\(i):00 · \(hours[i].count) dictations · \(hours[i].words) words")
+                }
+            }.frame(height: 103)
+            Text("\(hour):00–\(hour + 1):00 · \(hours[hour].count) dictations · \(hours[hour].words) words")
+            Text("Peak hour starts at \(index):00 local time.").foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct TypingTest: View {
+    let commit: (Int) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Bool
+    @State private var typed = ""
+    @State private var start: ContinuousClock.Instant?
+    @State private var result: Int?
+    private let target = "The next version is ready for review. We can test it together after lunch."
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Test typing speed").font(.title2.bold())
+            Text(target).font(.body.monospaced()).fixedSize(horizontal: false, vertical: true)
+            TextField("Type the sample exactly", text: $typed).focused($focused)
+                .textFieldStyle(.roundedBorder)
+                .onChange(of: typed) { old, new in
+                    result = nil
+                    if new.isEmpty || new.count > old.count + 1 {
+                        start = nil
+                        return
+                    }
+                    if old.isEmpty { start = .now }
+                    guard let start, new == target else { return }
+                    let parts = start.duration(to: .now).components
+                    let seconds = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+                    result = DictationActivity.calibration(input: new, target: target, elapsed: seconds)
+                }
+            HStack {
+                if let result {
+                    Text("\(result) wpm · 5 characters per word")
+                } else if !typed.isEmpty && (start == nil || typed == target) {
+                    Text("Clear and type again.")
+                } else {
+                    Text(target.hasPrefix(typed) ? "Timing starts on the first character." : "Check the sample for typos.")
+                }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Use speed") {
+                    if let result {
+                        commit(result)
+                        dismiss()
+                    }
+                }
+                .disabled(result == nil).keyboardShortcut(.defaultAction)
+            }
+        }.padding(24).frame(width: 510).onAppear { focused = true }
+    }
+}
+
+private struct ActivityShare: View {
+    let snapshot: ActivitySnapshot
+    @Environment(\.dismiss) private var dismiss
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            Text("Share activity").font(.title2.weight(.semibold))
+            card.clipShape(RoundedRectangle(cornerRadius: 14))
+            if let error { Text(error).foregroundStyle(.red) }
+            HStack {
+                Text("Aggregates only · no transcripts").foregroundStyle(.secondary)
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save PNG", action: save).keyboardShortcut(.defaultAction)
+            }
+        }.padding(22)
+    }
+
+    private var card: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("VoicePen  /  30 days").font(.headline)
+                    if let start = snapshot.start, let end = snapshot.end {
+                        Text(HomeDashboardDateRangeFormatter.monthDayRangeText(from: start, to: end)).opacity(0.8)
+                    }
+                    Text(snapshot.words.formatted()).font(.system(size: 60, weight: .semibold)).tracking(-2)
+                    Text("words dictated").font(.title3)
+                }
+                Spacer()
+                Image("Listik").resizable().interpolation(.none).frame(width: 100, height: 100)
+                    .clipShape(RoundedRectangle(cornerRadius: 20))
+            }
+            HStack {
+                figure("\(snapshot.activeDays) / 30", "active days")
+                figure(pace(snapshot.pace), "dictation pace")
+                figure(snapshot.netSeconds.map(comparisonTime) ?? "—", (snapshot.netSeconds ?? 0) < 0 ? "est. extra time" : "est. time saved")
+            }
+            let peak = max(1, snapshot.wordCounts.compactMap { $0 }.max() ?? 1)
+            HStack(alignment: .bottom, spacing: 3) {
+                ForEach(snapshot.wordCounts.indices, id: \.self) { i in
+                    let value = snapshot.wordCounts[i]
+                    Rectangle().fill(Color(red: 0.67, green: 0.56, blue: 1))
+                        .opacity(value == nil ? 0 : 1)
+                        .frame(height: max(2, CGFloat(value ?? 0) * 40 / CGFloat(peak)))
+                }
+            }.frame(height: 40, alignment: .bottom)
+            Text("Time estimate covers \(snapshot.paired) of \(snapshot.count) dictations.").font(.caption).opacity(0.8)
+        }
+        .padding(28).frame(width: 540).foregroundStyle(.white).background(Color(red: 0.13, green: 0.09, blue: 0.22))
+    }
+
+    private func figure(_ number: String, _ detail: String) -> some View {
+        VStack(alignment: .leading) {
+            Text(number).font(.title2.weight(.semibold))
+            Text(detail).opacity(0.8)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func save() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        panel.nameFieldStringValue = "VoicePen-30-days.png"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let renderer = ImageRenderer(content: card)
+            renderer.scale = 2
+            guard let cgImage = renderer.cgImage else { throw CocoaError(.fileWriteUnknown) }
+            try ActivitySnapshot.save(NSBitmapImageRep(cgImage: cgImage), to: url)
+            dismiss()
+        } catch { self.error = error.localizedDescription }
     }
 }
 
@@ -179,7 +665,7 @@ private struct HomeStatusStrip: View {
     let pushToTalkHint: String
     let action: HomeStatusAction?
     let performAction: (VoicePenSettingsSection) -> Void
-    let theme: StatsTheme
+    let theme: VoicePenTheme
 
     private var level: HomeStatusLevel {
         switch appState {
@@ -241,7 +727,7 @@ private struct HomeStatusStrip: View {
         }
         .padding(.horizontal, 18)
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .liquidGlassCapsule(theme: theme, tint: theme.blue)
+        .background(.quaternary.opacity(0.35), in: Capsule())
     }
 }
 
@@ -260,1726 +746,4 @@ private enum HomeStatusLevel {
             return .red
         }
     }
-}
-
-private enum HomeActivityRange: String, CaseIterable, Identifiable {
-    case sevenDay = "7d"
-    case twelveMonth = "12m"
-
-    var id: String {
-        rawValue
-    }
-
-    var title: String {
-        rawValue
-    }
-}
-
-private enum StatsTypography {
-    static let panelLabel = Font.system(size: 12, weight: .semibold, design: .default)
-    static let heroLabel = Font.system(size: 16, weight: .bold, design: .default)
-    static let heroValue = Font.system(size: 54, weight: .bold, design: .default)
-    static let heroSubtitle = Font.system(size: 14, weight: .medium, design: .default)
-    static let metricLabel = Font.system(size: 12, weight: .semibold, design: .default)
-    static let metricValue = Font.system(size: 26, weight: .bold, design: .default)
-    static let body = Font.system(size: 14, weight: .regular, design: .default)
-    static let small = Font.system(size: 13, weight: .medium, design: .default)
-    static let smallStrong = Font.system(size: 13, weight: .semibold, design: .default)
-    static let tiny = Font.system(size: 11, weight: .medium, design: .default)
-    static let axis = Font.system(size: 10, weight: .medium, design: .default)
-    static let activitySummaryLabel = Font.system(size: 13, weight: .semibold, design: .default)
-    static let activitySummaryValue = Font.system(size: 17, weight: .semibold, design: .default)
-    static let activitySummaryDetail = Font.system(size: 14, weight: .medium, design: .default)
-
-    static let labelTracking: CGFloat = 0.8
-    static let metricLabelTracking: CGFloat = 0.7
-    static let smallTracking: CGFloat = 0.3
-}
-
-struct HomeDashboardStats: Equatable {
-    let week: VoiceWeeklyUsageStats
-    let weekStartDate: Date
-    let weekWordCount: Int
-    let weekSessionCount: Int
-    let weekAudioDuration: TimeInterval
-    let weekEstimatedTimeSavedDuration: TimeInterval
-    let weekActiveDayCount: Int
-    let currentStreakDayCount: Int
-    let bestStreakDayCount: Int
-    let nextMilestone: VoiceUsageMilestone?
-    let weeklyDays: [VoiceDailySavedTimeStats]
-    let activity7d: VoiceSevenDayActivityStats
-    let activity12Month: VoiceTwelveMonthActivityStats
-
-    init(stats: VoiceTranscriptionUsageStats) {
-        week = stats.week
-        weekStartDate = week.startDate
-        weekWordCount = stats.week.wordCount
-        weekSessionCount = stats.week.sessionCount
-        weekAudioDuration = stats.week.audioDuration
-        weekEstimatedTimeSavedDuration = stats.week.estimatedTimeSavedDuration
-        weekActiveDayCount = stats.week.activeDayCount
-        currentStreakDayCount = stats.currentStreakDayCount
-        bestStreakDayCount = stats.bestStreakDayCount
-        nextMilestone = stats.nextMilestone
-        weeklyDays = Self.completeWeek(
-            from: stats.week.days,
-            startDate: stats.week.startDate
-        )
-        activity7d = stats.activityWeek
-        activity12Month = stats.activity12Month
-    }
-
-    var hasWeekActivity: Bool {
-        weekEstimatedTimeSavedDuration > 0 || weekSessionCount > 0 || weekWordCount > 0
-    }
-
-    var weekWordProgress: Double {
-        guard weekWordCount > 0 else { return 0 }
-        return min(1, Double(weekWordCount) / 5_000)
-    }
-
-    var weekAudioProgress: Double {
-        guard weekAudioDuration > 0 else { return 0 }
-        return min(1, weekAudioDuration / 3_600)
-    }
-
-    var streakProgress: Double {
-        guard bestStreakDayCount > 0 else { return 0 }
-        return min(1, Double(currentStreakDayCount) / Double(bestStreakDayCount))
-    }
-
-    var weekRangeLabel: String {
-        let end = Calendar.current.date(byAdding: .day, value: 6, to: week.startDate) ?? week.startDate
-        let dateRange = HomeDashboardDateRangeFormatter.weekRangeText(from: week.startDate, to: end)
-        return "Mon-Sun - \(dateRange)"
-    }
-
-    var activity7dRangeLabel: String {
-        let end = Calendar.current.date(byAdding: .day, value: 6, to: activity7d.startDate) ?? activity7d.startDate
-        return HomeDashboardDateRangeFormatter.weekRangeText(from: activity7d.startDate, to: end)
-    }
-
-    var activity12mRangeLabel: String {
-        return HomeDashboardDateRangeFormatter.monthRangeText(from: activity12Month.startDate, to: activity12Month.endDate)
-    }
-
-    var weekTotalSavedTime: TimeInterval {
-        weekEstimatedTimeSavedDuration
-    }
-
-    var bestDay: VoiceDailySavedTimeStats? {
-        weeklyDays.max {
-            if $0.estimatedTimeSavedDuration == $1.estimatedTimeSavedDuration {
-                return $0.date < $1.date
-            }
-            return $0.estimatedTimeSavedDuration < $1.estimatedTimeSavedDuration
-        }
-    }
-
-    private static func completeWeek(
-        from days: [VoiceDailySavedTimeStats],
-        startDate: Date
-    ) -> [VoiceDailySavedTimeStats] {
-        var byWeekday: [Int: VoiceDailySavedTimeStats] = [:]
-        days.forEach { day in
-            byWeekday[day.weekdayIndex] = day
-        }
-
-        let calendar = Calendar.current
-        return (0..<7).map { weekday in
-            if let day = byWeekday[weekday] {
-                return day
-            }
-            return Self.makeWeeklyDay(
-                date: calendar.date(byAdding: .day, value: weekday, to: startDate) ?? startDate,
-                weekdayIndex: weekday,
-                words: 0,
-                sessions: 0,
-                audio: 0,
-                estimatedSeconds: 0
-            )
-        }
-    }
-}
-
-private struct WeeklyHeroCard: View {
-    let stats: HomeDashboardStats
-    let theme: StatsTheme
-
-    private var heroValue: String {
-        if stats.hasWeekActivity {
-            return "≈ \(HomeDashboardFormatting.savedTime(stats.weekEstimatedTimeSavedDuration))"
-        }
-        return "≈ 0 min"
-    }
-
-    private var heroSubtitle: String {
-        let word = HomeDashboardFormatting.plural("word", count: stats.weekWordCount)
-        let wpm = Int(VoiceTranscriptionUsageStats.manualTypingWordsPerMinute)
-        return "Based on \(stats.weekWordCount.formatted()) \(word) at ~\(wpm) WPM"
-    }
-
-    var body: some View {
-        ZStack(alignment: .leading) {
-            ParticleWaveBackground(theme: theme)
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Text("Weekly typing avoided")
-                        .font(StatsTypography.panelLabel)
-                        .tracking(StatsTypography.labelTracking)
-                        .foregroundStyle(theme.textSecondary)
-                        .textCase(.uppercase)
-                    Spacer()
-                    Text(stats.weekRangeLabel)
-                        .font(StatsTypography.smallStrong)
-                        .tracking(StatsTypography.smallTracking)
-                        .foregroundStyle(theme.textTertiary)
-                        .monospacedDigit()
-                }
-
-                Spacer(minLength: 18)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(heroValue)
-                        .font(StatsTypography.heroValue)
-                        .foregroundStyle(theme.heroText)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.58)
-                        .shadow(color: theme.heroGlow, radius: 24, x: 0, y: 8)
-                        .monospacedDigit()
-                        .accessibilityValue(heroValue)
-
-                    Text(stats.hasWeekActivity ? "Typing avoided" : "No activity this week")
-                        .font(StatsTypography.heroLabel)
-                        .tracking(StatsTypography.labelTracking)
-                        .foregroundStyle(theme.textPrimary)
-                        .textCase(.uppercase)
-
-                    Text(heroSubtitle)
-                        .font(StatsTypography.heroSubtitle)
-                        .foregroundStyle(theme.textTertiary.opacity(theme.isDark ? 0.86 : 0.75))
-                        .frame(maxWidth: 420, alignment: .leading)
-                        .accessibilityLabel("Typing avoidance estimate")
-                }
-
-                Spacer(minLength: 18)
-
-                HStack(spacing: 10) {
-                    Label("\(stats.weekSessionCount.formatted()) sessions", systemImage: "dot.radiowaves.left.and.right")
-                    if let bestDay = stats.bestDay, bestDay.estimatedTimeSavedDuration > 0 {
-                        Label("Best day \(stats.bestDayLabel(for: bestDay))", systemImage: "chart.bar.fill")
-                    }
-                }
-                .font(StatsTypography.smallStrong)
-                .foregroundStyle(theme.textSecondary)
-            }
-            .padding(24)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(theme.heroBackground)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(theme.heroBorder, lineWidth: 1)
-                }
-                .shadow(color: theme.heroGlow, radius: 28, x: 0, y: 14)
-        )
-    }
-}
-
-private struct ParticleWaveBackground: View {
-    let theme: StatsTheme
-
-    var body: some View {
-        ZStack {
-            RadialGradient(
-                colors: [theme.blue.opacity(theme.isDark ? 0.36 : 0.15), .clear],
-                center: .init(x: 0.78, y: 0.42),
-                startRadius: 20,
-                endRadius: 240
-            )
-
-            Canvas { context, size in
-                let columns = 18
-                let rows = 9
-                let cellWidth = size.width / CGFloat(columns)
-                let cellHeight = size.height / CGFloat(rows)
-
-                for row in 0..<rows {
-                    for column in 0..<columns {
-                        let x = CGFloat(column) * cellWidth + cellWidth * 0.5
-                        let wave = sin((CGFloat(column) / 2.6) + CGFloat(row) * 0.72)
-                        let y = CGFloat(row) * cellHeight + cellHeight * 0.48 + wave * 14
-                        let distance = abs(x - size.width * 0.78) / max(1, size.width)
-                        let opacity = max(theme.isDark ? 0.05 : 0.05, (theme.isDark ? 0.42 : 0.36) - distance)
-                        let radius = max(1.4, 3.8 - CGFloat(row % 3) * 0.42)
-                        let rect = CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)
-                        context.fill(
-                            Path(ellipseIn: rect),
-                            with: .color(theme.blue.opacity(opacity))
-                        )
-                    }
-                }
-            }
-            .blendMode(theme.isDark ? .plusLighter : .normal)
-            .opacity(theme.isDark ? 0.74 : 0.40)
-        }
-    }
-}
-
-private struct HomeMetricCard: View {
-    private let metricIconBadgeSize: CGFloat = 32
-    private let metricIconSize: CGFloat = 16
-    private let metricIconCornerRadius: CGFloat = 9
-
-    let title: String
-    let value: String
-    let caption: String
-    let symbol: String
-    let accent: Color
-    let progress: Double
-    let miniSegments: MetricMiniSegments?
-    let secondaryValue: String?
-
-    init(
-        title: String,
-        value: String,
-        caption: String,
-        symbol: String,
-        accent: Color,
-        progress: Double,
-        miniSegments: MetricMiniSegments? = nil,
-        secondaryValue: String? = nil
-    ) {
-        self.title = title
-        self.value = value
-        self.caption = caption
-        self.symbol = symbol
-        self.accent = accent
-        self.progress = max(0, min(1, progress))
-        self.miniSegments = miniSegments
-        self.secondaryValue = secondaryValue
-    }
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var theme: StatsTheme {
-        StatsTheme.resolve(colorScheme)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 9) {
-                Image(systemName: symbol)
-                    .font(.system(size: 15, weight: .semibold, design: .default))
-                    .foregroundStyle(accent)
-                    .frame(width: metricIconSize, height: metricIconSize)
-                    .frame(width: metricIconBadgeSize, height: metricIconBadgeSize)
-                    .liquidGlassBadge(theme: theme, tint: accent, cornerRadius: metricIconCornerRadius)
-
-                Text(title)
-                    .font(StatsTypography.metricLabel)
-                    .tracking(StatsTypography.metricLabelTracking)
-                    .foregroundStyle(theme.textSecondary)
-                    .textCase(.uppercase)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.78)
-
-                Spacer(minLength: 0)
-            }
-            .accessibilityHidden(true)
-
-            Text(value)
-                .font(StatsTypography.metricValue)
-                .foregroundStyle(theme.textPrimary)
-                .monospacedDigit()
-                .accessibilityLabel(value)
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
-
-            Spacer(minLength: 0)
-
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 8) {
-                    Text(caption)
-                        .font(StatsTypography.small)
-                        .foregroundStyle(theme.textSecondary)
-                        .lineLimit(1)
-
-                    Spacer(minLength: 0)
-
-                    if let secondaryValue {
-                        Text(secondaryValue)
-                            .font(StatsTypography.tiny)
-                            .foregroundStyle(theme.textTertiary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.78)
-                    }
-                }
-
-                GeometryReader { proxy in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(theme.gridLine)
-                        Capsule()
-                            .fill(theme.isDark ? accent : accent.opacity(0.82))
-                            .frame(width: max(8, proxy.size.width * CGFloat(progress)))
-                    }
-                }
-                .frame(height: 5)
-
-                if let miniSegments {
-                    HStack(spacing: 4) {
-                        ForEach(0..<miniSegments.total, id: \.self) { index in
-                            Circle()
-                                .fill(index < miniSegments.filled ? accent : theme.gridLine)
-                                .frame(width: 6, height: 6)
-                        }
-                    }
-                    .accessibilityHidden(true)
-                }
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .statsCard(theme: theme)
-    }
-}
-
-private struct MetricMiniSegments: Equatable {
-    let filled: Int
-    let total: Int
-
-    init(filled: Int, total: Int) {
-        self.filled = max(0, min(filled, total))
-        self.total = max(0, total)
-    }
-}
-
-private struct HomeActivityCard: View {
-    @Binding var range: HomeActivityRange
-    let stats: HomeDashboardStats
-    let theme: StatsTheme
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 12) {
-                Text("Activity")
-                    .font(StatsTypography.panelLabel)
-                    .tracking(StatsTypography.labelTracking)
-                    .foregroundStyle(theme.textPrimary)
-                    .textCase(.uppercase)
-
-                Spacer(minLength: 16)
-
-                HStack(alignment: .center, spacing: 14) {
-                    Text(rangeLabel)
-                        .font(StatsTypography.small)
-                        .foregroundStyle(theme.textTertiary.opacity(0.78))
-                        .lineLimit(1)
-                        .monospacedDigit()
-                        .frame(minWidth: 120, alignment: .trailing)
-                        .padding(.top, 1)
-
-                    ActivityRangeSegmentedControl(
-                        selection: $range,
-                        theme: theme
-                    )
-                }
-                .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-
-            Divider()
-                .overlay(theme.gridLine)
-
-            switch range {
-            case .sevenDay:
-                SevenDayActivityMode(model: stats.activity7d, theme: theme)
-            case .twelveMonth:
-                TwelveMonthActivityMode(model: stats.activity12Month, theme: theme)
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .statsCard(theme: theme, emphasized: true)
-    }
-
-    private var rangeLabel: String {
-        switch range {
-        case .sevenDay:
-            stats.activity7dRangeLabel
-        case .twelveMonth:
-            stats.activity12mRangeLabel
-        }
-    }
-}
-
-private struct ActivityRangeSegmentedControl: View {
-    @Binding var selection: HomeActivityRange
-    let theme: StatsTheme
-
-    private let ranges: [HomeActivityRange] = [.sevenDay, .twelveMonth]
-    private let segmentWidth: CGFloat = 48
-    private let segmentHeight: CGFloat = 26
-
-    var body: some View {
-        HStack(spacing: 0) {
-            ForEach(ranges.indices, id: \.self) { index in
-                let range = ranges[index]
-                Button {
-                    selection = range
-                } label: {
-                    Text(range.title)
-                        .font(StatsTypography.smallStrong)
-                        .foregroundStyle(selection == range ? Color.white : theme.textSecondary)
-                        .monospacedDigit()
-                        .frame(width: segmentWidth, height: segmentHeight)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .background {
-                    if selection == range {
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(theme.blue)
-                    }
-                }
-                .overlay(alignment: .trailing) {
-                    if index < ranges.count - 1 {
-                        Rectangle()
-                            .fill(theme.gridLine.opacity(selection == range ? 0 : 0.72))
-                            .frame(width: 1, height: 14)
-                    }
-                }
-                .accessibilityLabel(range.title)
-                .accessibilityAddTraits(selection == range ? .isSelected : [])
-            }
-        }
-        .padding(2)
-        .background {
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(theme.glassFill(tint: theme.blue))
-                .opacity(theme.isDark ? 0.42 : 0.56)
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .stroke(theme.glassStroke(tint: theme.blue), lineWidth: 1)
-                .opacity(theme.isDark ? 0.42 : 0.52)
-        }
-        .fixedSize()
-    }
-}
-
-private struct SevenDayActivityMode: View {
-    let model: VoiceSevenDayActivityStats
-    let theme: StatsTheme
-
-    private let weekdayLabels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-    private let labeledHours = [0, 4, 8, 12, 16, 20, 24]
-
-    private func day(for index: Int) -> VoiceDailySavedTimeStats {
-        guard index < model.days.count else {
-            let fallbackDate =
-                Calendar.current.date(
-                    byAdding: .day,
-                    value: index,
-                    to: Calendar.current.startOfDay(for: model.startDate)
-                ) ?? model.startDate
-            return VoiceDailySavedTimeStats(
-                date: fallbackDate,
-                weekdayIndex: index,
-                wordCount: 0,
-                sessionCount: 0,
-                audioDuration: 0,
-                estimatedTimeSavedDuration: 0
-            )
-        }
-        return model.days[index]
-    }
-
-    private func hourBucket(dayIndex: Int, hour: Int) -> VoiceHourlyActivityStats {
-        let index = (dayIndex * 24) + hour
-        guard model.hourlyActivity.indices.contains(index) else {
-            return VoiceHourlyActivityStats(
-                weekdayIndex: dayIndex,
-                hour: hour,
-                sessionCount: 0,
-                wordCount: 0,
-                audioDuration: 0
-            )
-        }
-        return model.hourlyActivity[index]
-    }
-
-    var body: some View {
-        ActivityModeContentLayout(
-            theme: theme,
-            chartTopPadding: ActivityCardLayout.sevenDayChartTopPadding,
-            insights: [
-                ActivitySummaryItem(
-                    title: "Total",
-                    value: "\(HomeDashboardFormatting.cardCount(model.totalWordCount)) words"
-                ),
-                ActivitySummaryItem(
-                    title: "Best day",
-                    value: bestDayValue,
-                    detail: bestDayDetail
-                ),
-                ActivitySummaryItem(
-                    title: "Peak",
-                    value: peakValue,
-                    detail: peakDetail
-                )
-            ]
-        ) {
-            GeometryReader { proxy in
-                let metrics = SevenDayGridMetrics(width: proxy.size.width)
-                let intensity = ActivityIntensity(for: theme)
-
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: metrics.labelToGridSpacing) {
-                        Color.clear
-                            .frame(width: metrics.dayLabelWidth)
-
-                        SevenDayHourAxis(
-                            labeledHours: labeledHours,
-                            metrics: metrics,
-                            theme: theme
-                        )
-                    }
-                    .frame(height: metrics.hourAxisHeight, alignment: .topLeading)
-
-                    HStack(alignment: .top, spacing: metrics.labelToGridSpacing) {
-                        VStack(alignment: .leading, spacing: metrics.rowSpacing) {
-                            ForEach(0..<weekdayLabels.count, id: \.self) { dayIndex in
-                                Text(weekdayLabels[dayIndex])
-                                    .font(StatsTypography.axis)
-                                    .foregroundStyle(theme.textTertiary)
-                                    .frame(width: metrics.dayLabelWidth, height: metrics.cellSize, alignment: .leading)
-                            }
-                        }
-
-                        VStack(spacing: metrics.rowSpacing) {
-                            ForEach(0..<weekdayLabels.count, id: \.self) { dayIndex in
-                                let day = day(for: dayIndex)
-
-                                HStack(spacing: metrics.cellSpacing) {
-                                    ForEach(0..<24, id: \.self) { hour in
-                                        let bucket = hourBucket(dayIndex: dayIndex, hour: hour)
-                                        RoundedRectangle(cornerRadius: metrics.cellCornerRadius, style: .continuous)
-                                            .fill(
-                                                intensity.color(
-                                                    value: bucket.wordCount,
-                                                    maxValue: model.maxHourlyWordCount
-                                                )
-                                            )
-                                            .overlay {
-                                                RoundedRectangle(cornerRadius: metrics.cellCornerRadius, style: .continuous)
-                                                    .stroke(intensity.borderColor, lineWidth: 1)
-                                            }
-                                            .frame(width: metrics.cellWidth, height: metrics.cellSize)
-                                            .help(tooltip(day: day, hour: hour, wordCount: bucket.wordCount))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .padding(.top, ActivityCardLayout.axisToGridSpacing)
-
-                    ActivityLegend(theme: theme)
-                        .frame(height: ActivityCardLayout.legendHeight, alignment: .leading)
-                        .padding(.top, ActivityCardLayout.gridToLegendSpacing)
-                        .padding(.leading, metrics.gridLeading)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            }
-        }
-    }
-
-    private func tooltip(day: VoiceDailySavedTimeStats, hour: Int, wordCount: Int) -> String {
-        "\(weekdayLabel(for: day.date)) \(String(format: "%02d", hour)):00 · \(HomeDashboardFormatting.cardCount(wordCount)) words"
-    }
-
-    private func weekdayLabel(for date: Date) -> String {
-        let components = Calendar.current.dateComponents([.weekday], from: date)
-        let weekday = components.weekday ?? 2
-        let index = ((weekday + 5) % 7 + 7) % 7
-        return weekdayLabels[index]
-    }
-
-    private func peakRange(from startHour: Int) -> String {
-        let endHour = min(startHour + 4, 24)
-        return "\(String(format: "%02d", startHour)):00 - \(String(format: "%02d", endHour)):00"
-    }
-
-    private var bestDayValue: String {
-        guard let bestDay = model.bestDay else { return "None" }
-        return weekdayLabel(for: bestDay.date)
-    }
-
-    private var bestDayDetail: String? {
-        guard let bestDay = model.bestDay else { return nil }
-        return "\(HomeDashboardFormatting.cardCount(bestDay.wordCount)) words"
-    }
-
-    private var peakValue: String {
-        guard let startHour = model.peakWindowStartHour else { return "None" }
-        return peakRange(from: startHour)
-    }
-
-    private var peakDetail: String? {
-        guard model.peakWindowStartHour != nil else { return nil }
-        return "\(HomeDashboardFormatting.cardCount(model.peakWindowWordCount)) words"
-    }
-}
-
-private struct TwelveMonthActivityMode: View {
-    let model: VoiceTwelveMonthActivityStats
-    let theme: StatsTheme
-
-    private let dayTooltipFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "MMM d, yyyy"
-        return formatter
-    }()
-
-    var body: some View {
-        ActivityModeContentLayout(
-            theme: theme,
-            chartTopPadding: ActivityCardLayout.twelveMonthChartTopPadding,
-            insights: [
-                ActivitySummaryItem(
-                    title: "Total",
-                    value: "\(HomeDashboardFormatting.cardCount(model.totalWordCount)) words"
-                ),
-                ActivitySummaryItem(
-                    title: "Best day",
-                    value: bestDayValue,
-                    detail: bestDayDetail
-                ),
-                ActivitySummaryItem(
-                    title: "Active",
-                    value: "\(HomeDashboardFormatting.cardCount(model.activeDayCount)) days",
-                    detail: "\(HomeDashboardFormatting.cardCount(model.activeMonthCount)) months"
-                )
-            ]
-        ) {
-            VStack(alignment: .leading, spacing: 0) {
-                ActivityContributionGrid(
-                    days: model.days,
-                    maxWordCount: model.maxDailyWordCount,
-                    theme: theme,
-                    maximumCellSize: ActivityCardLayout.cellSize12m,
-                    minimumCellSize: ActivityCardLayout.minimumCellSize12m,
-                    cellSpacing: ActivityCardLayout.cellGap12m,
-                    labelWidth: ActivityCardLayout.axisLabelWidth,
-                    labelToGridSpacing: ActivityCardLayout.labelToGridSpacing,
-                    cornerRadius: ActivityCardLayout.cellCornerRadius12m,
-                    tooltipFormatter: dayTooltipFormatter
-                )
-                .frame(height: ActivityCardLayout.twelveMonthGridHeight, alignment: .topLeading)
-
-                ActivityLegend(theme: theme)
-                    .frame(height: ActivityCardLayout.legendHeight, alignment: .leading)
-                    .padding(.top, ActivityCardLayout.gridToLegendSpacing)
-                    .padding(.leading, ActivityCardLayout.legendLeading)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        }
-    }
-
-    private var bestDayValue: String {
-        guard let bestDay = model.bestDay else { return "None" }
-        return dayTooltipFormatter.string(from: bestDay.date)
-    }
-
-    private var bestDayDetail: String? {
-        guard let bestDay = model.bestDay else { return nil }
-        return "\(HomeDashboardFormatting.cardCount(bestDay.wordCount)) words"
-    }
-}
-
-private enum ActivityCardLayout {
-    static let axisLabelWidth: CGFloat = 48
-    static let contentRowHeight: CGFloat = 244
-    static let legendHeight: CGFloat = 12
-    static let chartToInsightSpacing: CGFloat = 10
-    static let insightCardGap: CGFloat = 10
-    static let insightRowHeight: CGFloat = 72
-    static let sevenDayChartTopPadding: CGFloat = 0
-    static let twelveMonthChartTopPadding: CGFloat = 0
-    static let axisToGridSpacing: CGFloat = 12
-    static let monthToGridSpacing: CGFloat = 12
-    static let gridToLegendSpacing: CGFloat = 18
-    static let labelToGridSpacing: CGFloat = 8
-    static let cellSize7d: CGFloat = 12
-    static let cellGap7d: CGFloat = 3
-    static let cellCornerRadius7d: CGFloat = 3
-    static let cellSize12m: CGFloat = 12
-    static let minimumCellSize12m: CGFloat = 6
-    static let cellGap12m: CGFloat = 3
-    static let cellCornerRadius12m: CGFloat = 3
-    static let twelveMonthGridHeight: CGFloat = 14 + monthToGridSpacing + (cellSize12m * 7) + (cellGap12m * 6)
-    static let legendLeading: CGFloat = axisLabelWidth + labelToGridSpacing
-}
-
-private struct SevenDayGridMetrics {
-    let dayLabelWidth: CGFloat = ActivityCardLayout.axisLabelWidth
-    let cellSpacing: CGFloat = ActivityCardLayout.cellGap7d
-    let rowSpacing: CGFloat = ActivityCardLayout.cellGap7d
-    let labelToGridSpacing: CGFloat = ActivityCardLayout.labelToGridSpacing
-    let cellWidth: CGFloat
-    let cellSize: CGFloat
-    let hourAxisHeight: CGFloat = 14
-    let cellCornerRadius: CGFloat = ActivityCardLayout.cellCornerRadius7d
-
-    init(width: CGFloat) {
-        let gridGapsWidth = cellSpacing * 23
-        let reservedWidth = dayLabelWidth + labelToGridSpacing + gridGapsWidth
-        cellWidth = max(10, (width - reservedWidth) / 24)
-        cellSize = min(ActivityCardLayout.cellSize7d, cellWidth)
-    }
-
-    var gridWidth: CGFloat {
-        (cellWidth * 24) + (cellSpacing * 23)
-    }
-
-    var gridRowsHeight: CGFloat {
-        (cellSize * 7) + (rowSpacing * 6)
-    }
-
-    var gridLeading: CGFloat {
-        dayLabelWidth + labelToGridSpacing
-    }
-}
-
-private struct SevenDayHourAxis: View {
-    let labeledHours: [Int]
-    let metrics: SevenDayGridMetrics
-    let theme: StatsTheme
-
-    var body: some View {
-        HStack(spacing: metrics.cellSpacing) {
-            ForEach(0..<24, id: \.self) { hour in
-                if labeledHours.contains(hour) {
-                    Text(String(format: "%02d", hour))
-                        .font(StatsTypography.axis)
-                        .foregroundStyle(theme.textTertiary)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .frame(width: metrics.cellWidth, alignment: .leading)
-                } else {
-                    Color.clear
-                        .frame(width: metrics.cellWidth, height: 1)
-                }
-            }
-        }
-        .frame(width: metrics.gridWidth, height: metrics.hourAxisHeight, alignment: .leading)
-        .overlay(alignment: .trailing) {
-            if labeledHours.contains(24) {
-                Text("24")
-                    .font(StatsTypography.axis)
-                    .foregroundStyle(theme.textTertiary)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-        }
-    }
-}
-
-private struct ActivityContributionGrid: View {
-    let days: [VoiceDailySavedTimeStats]
-    let maxWordCount: Int
-    let theme: StatsTheme
-    let maximumCellSize: CGFloat
-    let minimumCellSize: CGFloat
-    let cellSpacing: CGFloat
-    let labelWidth: CGFloat
-    let labelToGridSpacing: CGFloat
-    let cornerRadius: CGFloat
-    let tooltipFormatter: DateFormatter
-
-    private let weekdayLabels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-
-    private let monthFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "MMM"
-        return formatter
-    }()
-
-    var body: some View {
-        GeometryReader { proxy in
-            let cells = contributionCells
-            let columnCount = max(1, cells.count / 7)
-            let topLabelHeight: CGFloat = 14
-            let availableWidth = max(0, proxy.size.width - labelWidth - labelToGridSpacing)
-            let availableCellWidth = (availableWidth - (cellSpacing * CGFloat(max(0, columnCount - 1)))) / CGFloat(columnCount)
-            let cellWidth = max(minimumCellSize, availableCellWidth)
-            let cellHeight = min(maximumCellSize, max(minimumCellSize, availableCellWidth))
-            let gridWidth = (CGFloat(columnCount) * cellWidth) + (CGFloat(max(0, columnCount - 1)) * cellSpacing)
-            let markers = monthMarkers(cells: cells)
-            let intensity = ActivityIntensity(for: theme)
-
-            VStack(alignment: .leading, spacing: ActivityCardLayout.monthToGridSpacing) {
-                HStack(spacing: labelToGridSpacing) {
-                    Color.clear
-                        .frame(width: labelWidth)
-
-                    HStack(spacing: cellSpacing) {
-                        ForEach(0..<columnCount, id: \.self) { column in
-                            if let marker = markers.first(where: { $0.column == column }) {
-                                Text(marker.label)
-                                    .font(StatsTypography.axis)
-                                    .foregroundStyle(theme.textTertiary)
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
-                                    .frame(width: cellWidth, alignment: .leading)
-                            } else {
-                                Color.clear
-                                    .frame(width: cellWidth, height: 1)
-                            }
-                        }
-                    }
-                    .frame(width: gridWidth, height: topLabelHeight, alignment: .leading)
-                }
-
-                HStack(alignment: .top, spacing: labelToGridSpacing) {
-                    VStack(alignment: .leading, spacing: cellSpacing) {
-                        ForEach(weekdayLabels, id: \.self) { label in
-                            Text(label)
-                                .font(StatsTypography.axis)
-                                .foregroundStyle(theme.textTertiary)
-                                .frame(width: labelWidth, height: cellHeight, alignment: .leading)
-                        }
-                    }
-
-                    HStack(alignment: .top, spacing: cellSpacing) {
-                        ForEach(0..<columnCount, id: \.self) { column in
-                            VStack(spacing: cellSpacing) {
-                                ForEach(0..<7, id: \.self) { row in
-                                    let index = (column * 7) + row
-                                    if cells.indices.contains(index), let day = cells[index] {
-                                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                                            .fill(intensity.color(value: day.wordCount, maxValue: maxWordCount))
-                                            .overlay {
-                                                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                                                    .stroke(intensity.borderColor, lineWidth: 1)
-                                            }
-                                            .frame(width: cellWidth, height: cellHeight)
-                                            .help("\(tooltipFormatter.string(from: day.date)) · \(HomeDashboardFormatting.cardCount(day.wordCount)) words")
-                                    } else {
-                                        Color.clear
-                                            .frame(width: cellWidth, height: cellHeight)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .frame(width: gridWidth, alignment: .leading)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        }
-    }
-
-    private var contributionCells: [VoiceDailySavedTimeStats?] {
-        guard let firstDay = days.first else { return Array(repeating: nil, count: 7) }
-
-        var items: [VoiceDailySavedTimeStats?] = Array(repeating: nil, count: firstDay.weekdayIndex)
-        items.append(contentsOf: days)
-
-        let remainder = items.count % 7
-        if remainder != 0 {
-            items.append(contentsOf: Array(repeating: nil, count: 7 - remainder))
-        }
-
-        return items
-    }
-
-    private func monthMarkers(cells: [VoiceDailySavedTimeStats?]) -> [ContributionMonthMarker] {
-        var markers: [ContributionMonthMarker] = []
-        var previousMonthKey: Int?
-        let calendar = Calendar.current
-
-        for index in cells.indices {
-            guard let day = cells[index] else { continue }
-            let components = calendar.dateComponents([.year, .month], from: day.date)
-            let month = components.month ?? 0
-            let year = components.year ?? 0
-            let key = (year * 12) + month
-
-            if key != previousMonthKey {
-                markers.append(
-                    ContributionMonthMarker(
-                        column: index / 7,
-                        label: monthFormatter.string(from: day.date)
-                    )
-                )
-                previousMonthKey = key
-            }
-        }
-
-        return markers
-    }
-}
-
-private struct ContributionMonthMarker: Identifiable {
-    let column: Int
-    let label: String
-
-    var id: String {
-        "\(column)-\(label)"
-    }
-}
-
-private struct ActivitySummaryItem: Identifiable {
-    let id = UUID()
-    let title: String
-    let value: String
-    let detail: String?
-
-    init(title: String, value: String, detail: String? = nil) {
-        self.title = title
-        self.value = value
-        self.detail = detail
-    }
-}
-
-private struct ActivityModeContentLayout<Chart: View>: View {
-    let theme: StatsTheme
-    let chartTopPadding: CGFloat
-    let items: [ActivitySummaryItem]
-    let chart: Chart
-
-    init(
-        theme: StatsTheme,
-        chartTopPadding: CGFloat,
-        insights: [ActivitySummaryItem],
-        @ViewBuilder chart: () -> Chart
-    ) {
-        self.theme = theme
-        self.chartTopPadding = chartTopPadding
-        items = insights
-        self.chart = chart()
-    }
-
-    var body: some View {
-        GeometryReader { proxy in
-            let chartHeight = max(
-                0,
-                ActivityCardLayout.contentRowHeight
-                    - chartTopPadding
-                    - ActivityCardLayout.chartToInsightSpacing
-                    - ActivityCardLayout.insightRowHeight
-            )
-
-            VStack(alignment: .leading, spacing: ActivityCardLayout.chartToInsightSpacing) {
-                chart
-                    .frame(width: proxy.size.width, height: chartHeight, alignment: .topLeading)
-                    .padding(.top, chartTopPadding)
-
-                ActivityInsightRow(items: items, theme: theme)
-                    .frame(width: proxy.size.width, height: ActivityCardLayout.insightRowHeight, alignment: .top)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        }
-        .frame(height: ActivityCardLayout.contentRowHeight)
-    }
-}
-
-private struct ActivityInsightRow: View {
-    let items: [ActivitySummaryItem]
-    let theme: StatsTheme
-
-    var body: some View {
-        HStack(alignment: .top, spacing: ActivityCardLayout.insightCardGap) {
-            ForEach(items.indices, id: \.self) { index in
-                ActivityInsightBlock(item: items[index], theme: theme)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .frame(maxHeight: .infinity)
-    }
-}
-
-private struct ActivityInsightBlock: View {
-    let item: ActivitySummaryItem
-    let theme: StatsTheme
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(item.title)
-                .font(StatsTypography.activitySummaryLabel)
-                .foregroundStyle(theme.textTertiary.opacity(0.92))
-                .textCase(.uppercase)
-
-            Text(item.value)
-                .font(StatsTypography.activitySummaryValue)
-                .foregroundStyle(theme.textPrimary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.74)
-                .monospacedDigit()
-
-            if let detail = item.detail {
-                Text(detail)
-                    .font(StatsTypography.activitySummaryDetail)
-                    .foregroundStyle(theme.textSecondary.opacity(0.82))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.76)
-                    .monospacedDigit()
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(theme.glassFill(tint: theme.blue))
-                .opacity(theme.isDark ? 0.40 : 0.58)
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(theme.glassStroke(tint: theme.blue), lineWidth: 1)
-                .opacity(theme.isDark ? 0.36 : 0.48)
-        }
-        .overlay(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color.white.opacity(theme.isDark ? 0.05 : 0.30), lineWidth: 1)
-        }
-    }
-}
-
-private struct ActivityLegend: View {
-    let theme: StatsTheme
-
-    var body: some View {
-        let intensity = ActivityIntensity(for: theme)
-
-        HStack(spacing: 5) {
-            Text("Less")
-                .font(StatsTypography.axis)
-                .foregroundStyle(theme.textTertiary)
-
-            ForEach(1...5, id: \.self) { level in
-                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .fill(intensity.color(level: level))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 3, style: .continuous)
-                            .stroke(intensity.borderColor, lineWidth: 1)
-                    }
-                    .frame(width: 14, height: 10)
-            }
-
-            Text("More")
-                .font(StatsTypography.axis)
-                .foregroundStyle(theme.textTertiary)
-        }
-    }
-}
-
-private struct ActivityIntensity {
-    let theme: StatsTheme
-
-    init(for theme: StatsTheme) {
-        self.theme = theme
-    }
-
-    func normalizedValue(_ value: Int, maxValue: Int) -> Double {
-        guard maxValue > 0 else { return 0 }
-        guard value > 0 else { return 0 }
-        return max(0, min(1, Double(value) / Double(maxValue)))
-    }
-
-    func color(value: Int, maxValue: Int) -> Color {
-        color(level: level(value: value, maxValue: maxValue))
-    }
-
-    func color(level: Int) -> Color {
-        let boundedLevel = max(0, min(5, level))
-        if boundedLevel == 0 {
-            return theme.isDark
-                ? Color.white.opacity(0.045)
-                : Color(red: 0.935, green: 0.945, blue: 0.958)
-        }
-
-        if theme.isDark {
-            switch boundedLevel {
-            case 1:
-                return Color(red: 0.15, green: 0.22, blue: 0.40)
-            case 2:
-                return Color(red: 0.16, green: 0.27, blue: 0.52)
-            case 3:
-                return Color(red: 0.22, green: 0.36, blue: 0.72)
-            case 4:
-                return theme.blue.opacity(0.84)
-            default:
-                return Color(red: 0.54, green: 0.56, blue: 1.00)
-            }
-        }
-
-        switch boundedLevel {
-        case 1:
-            return Color(red: 0.75, green: 0.82, blue: 0.99)
-        case 2:
-            return Color(red: 0.66, green: 0.74, blue: 0.98)
-        case 3:
-            return Color(red: 0.50, green: 0.61, blue: 0.96)
-        case 4:
-            return theme.blue.opacity(0.86)
-        default:
-            return theme.blue
-        }
-    }
-
-    var borderColor: Color {
-        theme.isDark ? Color.white.opacity(0.055) : Color.white.opacity(0.78)
-    }
-
-    private func level(value: Int, maxValue: Int) -> Int {
-        guard value > 0, maxValue > 0 else { return 0 }
-        let ratio = normalizedValue(value, maxValue: maxValue)
-        return max(1, min(5, Int((ratio * 5).rounded(.up))))
-    }
-}
-
-private struct MilestoneCard: View {
-    let milestone: VoiceUsageMilestone?
-    let theme: StatsTheme
-
-    private var title: String {
-        guard let milestone else {
-            return "All milestones unlocked"
-        }
-        return milestone.title
-    }
-
-    private var valueText: String {
-        guard let milestone else {
-            return "Complete"
-        }
-        return "\(HomeDashboardFormatting.milestoneValue(milestone.currentValue, unit: milestone.unit)) / "
-            + "\(HomeDashboardFormatting.milestoneValue(milestone.targetValue, unit: milestone.unit))"
-    }
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            horizontalLayout
-            compactLayout
-        }
-        .padding(18)
-        .statsCard(theme: theme, emphasized: true)
-        .accessibilityLabel("Milestone progress")
-        .accessibilityValue(valueText)
-    }
-
-    private var horizontalLayout: some View {
-        HStack(spacing: 18) {
-            MilestoneBadge(theme: theme)
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Next milestone")
-                    .font(StatsTypography.panelLabel)
-                    .tracking(StatsTypography.labelTracking)
-                    .foregroundStyle(theme.textSecondary)
-                    .textCase(.uppercase)
-                Text(title)
-                    .font(.system(size: 21, weight: .bold, design: .default))
-                    .foregroundStyle(theme.textPrimary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.78)
-            }
-
-            Spacer(minLength: 24)
-
-            VStack(alignment: .trailing, spacing: 10) {
-                Text(valueText)
-                    .font(StatsTypography.smallStrong)
-                    .foregroundStyle(theme.textSecondary)
-                    .monospacedDigit()
-                    .accessibilityValue(valueText)
-
-                SegmentedMilestoneProgress(milestone: milestone, theme: theme)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .frame(minWidth: 240, alignment: .trailing)
-            .liquidGlassRounded(theme: theme, tint: theme.blue, cornerRadius: 16)
-        }
-    }
-
-    private var compactLayout: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 14) {
-                MilestoneBadge(theme: theme)
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Next milestone")
-                        .font(StatsTypography.panelLabel)
-                        .tracking(StatsTypography.labelTracking)
-                        .foregroundStyle(theme.textSecondary)
-                        .textCase(.uppercase)
-                    Text(title)
-                        .font(.system(size: 21, weight: .bold, design: .default))
-                        .foregroundStyle(theme.textPrimary)
-                }
-
-                Spacer(minLength: 0)
-
-                Text(valueText)
-                    .font(StatsTypography.smallStrong)
-                    .foregroundStyle(theme.textSecondary)
-                    .monospacedDigit()
-            }
-
-            SegmentedMilestoneProgress(milestone: milestone, theme: theme)
-        }
-    }
-}
-
-private struct MilestoneBadge: View {
-    let theme: StatsTheme
-
-    var body: some View {
-        ZStack {
-            Circle()
-                .fill(theme.glassFill(tint: theme.orange))
-
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [
-                            theme.orange.opacity(theme.isDark ? 0.34 : 0.18),
-                            Color.white.opacity(theme.isDark ? 0.06 : 0.58),
-                            theme.orange.opacity(theme.isDark ? 0.10 : 0.04)
-                        ],
-                        center: .topLeading,
-                        startRadius: 2,
-                        endRadius: 62
-                    )
-                )
-
-            Circle()
-                .stroke(theme.glassStroke(tint: theme.orange), lineWidth: 1)
-
-            Circle()
-                .inset(by: 8)
-                .stroke(Color.white.opacity(theme.isDark ? 0.13 : 0.64), lineWidth: 1)
-
-            Image(systemName: "flame.fill")
-                .font(.system(size: 20, weight: .semibold, design: .default))
-                .foregroundStyle(theme.orange)
-                .shadow(color: theme.orange.opacity(theme.isDark ? 0.28 : 0.06), radius: 8, x: 0, y: 3)
-        }
-        .frame(width: 60, height: 60)
-        .shadow(color: theme.orange.opacity(theme.isDark ? 0.16 : 0.05), radius: 14, x: 0, y: 7)
-    }
-}
-
-private struct SegmentedMilestoneProgress: View {
-    let milestone: VoiceUsageMilestone?
-    let theme: StatsTheme
-
-    private var segmentCount: Int {
-        guard let target = milestone?.targetValue, target > 0 else { return 1 }
-        return min(target, 14)
-    }
-
-    private var filledCount: Int {
-        guard let milestone else { return segmentCount }
-        if milestone.targetValue <= segmentCount {
-            return min(segmentCount, max(0, milestone.currentValue))
-        }
-        return Int((milestone.progress * Double(segmentCount)).rounded(.down))
-    }
-
-    private var segmentWidth: CGFloat {
-        switch segmentCount {
-        case 1...4:
-            return 88
-        case 5...7:
-            return 42
-        default:
-            return 24
-        }
-    }
-
-    var body: some View {
-        HStack(spacing: 8) {
-            ForEach(0..<segmentCount, id: \.self) { index in
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(index < filledCount ? theme.blue : emptySegmentColor)
-                    .frame(width: segmentWidth, height: 12)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .stroke(index < filledCount ? Color.clear : theme.border, lineWidth: 1)
-                    }
-            }
-
-            Image(systemName: "flag.checkered")
-                .font(.system(size: 12, weight: .semibold, design: .default))
-                .foregroundStyle(theme.textTertiary)
-                .frame(width: 18, height: 12)
-        }
-    }
-
-    private var emptySegmentColor: Color {
-        theme.emptyProgressSegment
-    }
-}
-
-private typealias StatsTheme = VoicePenTheme
-
-private struct StatsCardStyle: ViewModifier {
-    let theme: StatsTheme
-    let emphasized: Bool
-
-    func body(content: Content) -> some View {
-        content
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [theme.surfaceElevated, theme.surface],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .overlay {
-                        if emphasized {
-                            LinearGradient(
-                                colors: [theme.panelHighlight, .clear],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        }
-                    }
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(emphasized ? theme.emphasizedCardBorder : theme.border, lineWidth: 1)
-            }
-            .shadow(
-                color: theme.cardShadow,
-                radius: theme.isDark ? (emphasized ? 20 : 16) : (emphasized ? 15 : 12),
-                x: 0,
-                y: theme.isDark ? (emphasized ? 12 : 8) : (emphasized ? 8 : 5)
-            )
-    }
-}
-
-private struct LiquidGlassRoundedStyle: ViewModifier {
-    let theme: StatsTheme
-    let tint: Color
-    let cornerRadius: CGFloat
-    let shadowRadius: CGFloat
-    let shadowYOffset: CGFloat
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-
-        content
-            .background {
-                shape
-                    .fill(theme.glassFill(tint: tint))
-            }
-            .overlay {
-                shape
-                    .stroke(theme.glassStroke(tint: tint), lineWidth: 1)
-            }
-            .shadow(
-                color: theme.cardShadow.opacity(theme.isDark ? 0.80 : 0.70),
-                radius: shadowRadius,
-                x: 0,
-                y: shadowYOffset
-            )
-    }
-}
-
-private extension View {
-    func statsCard(theme: StatsTheme, emphasized: Bool = false) -> some View {
-        modifier(StatsCardStyle(theme: theme, emphasized: emphasized))
-    }
-
-    func liquidGlassCapsule(theme: StatsTheme, tint: Color) -> some View {
-        modifier(
-            LiquidGlassRoundedStyle(
-                theme: theme,
-                tint: tint,
-                cornerRadius: 22,
-                shadowRadius: theme.isDark ? 14 : 10,
-                shadowYOffset: theme.isDark ? 8 : 5
-            )
-        )
-        .clipShape(Capsule())
-    }
-
-    func liquidGlassBadge(theme: StatsTheme, tint: Color, cornerRadius: CGFloat) -> some View {
-        modifier(
-            LiquidGlassRoundedStyle(
-                theme: theme,
-                tint: tint,
-                cornerRadius: cornerRadius,
-                shadowRadius: theme.isDark ? 8 : 5,
-                shadowYOffset: theme.isDark ? 4 : 2
-            )
-        )
-    }
-
-    func liquidGlassRounded(theme: StatsTheme, tint: Color, cornerRadius: CGFloat) -> some View {
-        modifier(
-            LiquidGlassRoundedStyle(
-                theme: theme,
-                tint: tint,
-                cornerRadius: cornerRadius,
-                shadowRadius: theme.isDark ? 12 : 8,
-                shadowYOffset: theme.isDark ? 6 : 4
-            )
-        )
-    }
-}
-
-private extension HomeDashboardStats {
-    static func makeWeeklyDay(
-        date: Date,
-        weekdayIndex: Int,
-        words: Int,
-        sessions: Int,
-        audio: TimeInterval,
-        estimatedSeconds: TimeInterval
-    ) -> VoiceDailySavedTimeStats {
-        VoiceDailySavedTimeStats(
-            date: date,
-            weekdayIndex: weekdayIndex,
-            wordCount: words,
-            sessionCount: sessions,
-            audioDuration: audio,
-            estimatedTimeSavedDuration: estimatedSeconds
-        )
-    }
-
-    static var previewPopulated: HomeDashboardStats {
-        let calendar = Calendar.current
-        let now = calendar.startOfDay(for: Date())
-        var entries: [VoiceHistoryEntry] = []
-        let weeklyWordsByDay: [Int] = [120, 95, 0, 40, 190, 55, 35]
-
-        for dayOffset in 0..<7 {
-            if weeklyWordsByDay[dayOffset] > 0 {
-                entries.append(
-                    sampleHistoryEntry(
-                        createdAt: calendar.date(byAdding: .day, value: -dayOffset, to: now) ?? now,
-                        duration: 18 + Double(dayOffset),
-                        recognizedWordCount: weeklyWordsByDay[dayOffset]
-                    )
-                )
-            }
-        }
-
-        for dayOffset in stride(from: 0, through: 29, by: 4) {
-            if dayOffset == 0 { continue }
-            entries.append(
-                sampleHistoryEntry(
-                    createdAt: calendar.date(byAdding: .day, value: -dayOffset, to: now) ?? now,
-                    duration: 40,
-                    recognizedWordCount: 70 + dayOffset
-                )
-            )
-        }
-
-        for monthOffset in stride(from: -11, through: 0, by: 1) {
-            let monthDate = calendar.date(byAdding: .month, value: monthOffset, to: now) ?? now
-            entries.append(
-                sampleHistoryEntry(
-                    createdAt: monthDate,
-                    duration: 24,
-                    recognizedWordCount: 500 + (monthOffset * -10),
-                    status: .insertAttempted
-                )
-            )
-        }
-
-        return HomeDashboardStats(stats: VoiceTranscriptionUsageStats(entries: entries, now: Date(), calendar: calendar))
-    }
-
-    static var previewEmpty: HomeDashboardStats {
-        return HomeDashboardStats(stats: .init())
-    }
-
-    static var previewActivityLayout: HomeDashboardStats {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.locale = Locale(identifier: "en_US_POSIX")
-        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
-
-        let now = calendar.date(from: DateComponents(year: 2026, month: 6, day: 14, hour: 12)) ?? Date()
-        var entries: [VoiceHistoryEntry] = []
-
-        func date(_ year: Int, _ month: Int, _ day: Int, _ hour: Int) -> Date {
-            calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour)) ?? now
-        }
-
-        let weeklyActivity: [(Date, Int)] = [
-            (date(2026, 6, 8, 9), 180),
-            (date(2026, 6, 9, 13), 520),
-            (date(2026, 6, 9, 14), 470),
-            (date(2026, 6, 9, 15), 640),
-            (date(2026, 6, 9, 16), 201),
-            (date(2026, 6, 10, 0), 260),
-            (date(2026, 6, 10, 12), 420),
-            (date(2026, 6, 10, 14), 390),
-            (date(2026, 6, 10, 15), 371),
-            (date(2026, 6, 12, 20), 3)
-        ]
-
-        entries.append(
-            contentsOf: weeklyActivity.map { createdAt, wordCount in
-                sampleHistoryEntry(
-                    createdAt: createdAt,
-                    duration: 24,
-                    recognizedWordCount: wordCount
-                )
-            }
-        )
-
-        let monthlyActivity: [(Date, Int)] = [
-            (date(2025, 7, 8, 10), 120),
-            (date(2025, 8, 12, 11), 90),
-            (date(2025, 9, 16, 12), 150),
-            (date(2025, 10, 20, 13), 80),
-            (date(2025, 11, 24, 14), 110),
-            (date(2025, 12, 28, 15), 170),
-            (date(2026, 1, 6, 10), 130),
-            (date(2026, 2, 10, 11), 95),
-            (date(2026, 3, 9, 12), 160),
-            (date(2026, 4, 13, 13), 140),
-            (date(2026, 5, 18, 14), 220)
-        ]
-
-        entries.append(
-            contentsOf: monthlyActivity.map { createdAt, wordCount in
-                sampleHistoryEntry(
-                    createdAt: createdAt,
-                    duration: 18,
-                    recognizedWordCount: wordCount
-                )
-            }
-        )
-
-        return HomeDashboardStats(
-            stats: VoiceTranscriptionUsageStats(
-                entries: entries,
-                now: now,
-                calendar: calendar
-            )
-        )
-    }
-
-    private static func sampleHistoryEntry(
-        createdAt: Date,
-        duration: TimeInterval,
-        recognizedWordCount: Int,
-        status: VoiceHistoryStatus = .insertAttempted
-    ) -> VoiceHistoryEntry {
-        VoiceHistoryEntry(
-            id: UUID(),
-            createdAt: createdAt,
-            duration: duration,
-            rawText: "",
-            finalText: "preview",
-            status: status,
-            errorMessage: nil,
-            timings: nil,
-            recognizedWordCount: recognizedWordCount
-        )
-    }
-
-    func bestDayLabel(for day: VoiceDailySavedTimeStats) -> String {
-        let labels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-        let index = min(max(day.weekdayIndex, 0), labels.count - 1)
-        return labels[index]
-    }
-}
-
-private struct HomeDashboardStatsPreviewHost: View {
-    let stats: HomeDashboardStats
-    @Environment(\.colorScheme) private var colorScheme
-    private let state: AppState = .ready
-    private let hint = "⌘."
-
-    var body: some View {
-        HomeDashboardView(
-            stats: stats,
-            appState: state,
-            pushToTalkHint: hint,
-            statusAction: HomeStatusAction(title: "Open Settings", destination: .config),
-            performStatusAction: { _ in }
-        )
-        .environment(\.colorScheme, colorScheme)
-    }
-}
-
-private struct HomeActivityCardPreviewHost: View {
-    let initialRange: HomeActivityRange
-    let colorScheme: ColorScheme
-    @State private var range: HomeActivityRange
-
-    init(initialRange: HomeActivityRange, colorScheme: ColorScheme) {
-        self.initialRange = initialRange
-        self.colorScheme = colorScheme
-        _range = State(initialValue: initialRange)
-    }
-
-    var body: some View {
-        let theme = StatsTheme.resolve(colorScheme)
-
-        HomeActivityCard(
-            range: $range,
-            stats: .previewActivityLayout,
-            theme: theme
-        )
-        .frame(width: 1_020, height: 320)
-        .padding(24)
-        .background(theme.background)
-        .environment(\.colorScheme, colorScheme)
-    }
-}
-
-#Preview("Activity Card - 7d") {
-    HomeActivityCardPreviewHost(initialRange: .sevenDay, colorScheme: .dark)
-}
-
-#Preview("Activity Card - 12m") {
-    HomeActivityCardPreviewHost(initialRange: .twelveMonth, colorScheme: .dark)
-}
-
-#Preview("Activity Card - 7d Light") {
-    HomeActivityCardPreviewHost(initialRange: .sevenDay, colorScheme: .light)
-}
-
-#Preview("Home Dashboard - Populated (Light)") {
-    HomeDashboardStatsPreviewHost(stats: HomeDashboardStats.previewPopulated)
-        .environment(\.colorScheme, .light)
-}
-
-#Preview("Home Dashboard - Empty (Light)") {
-    HomeDashboardStatsPreviewHost(stats: HomeDashboardStats.previewEmpty)
-        .environment(\.colorScheme, .light)
-}
-
-#Preview("Home Dashboard - Populated (Dark)") {
-    HomeDashboardStatsPreviewHost(stats: HomeDashboardStats.previewPopulated)
-        .environment(\.colorScheme, .dark)
-}
-
-#Preview("Home Dashboard - Empty (Dark)") {
-    HomeDashboardStatsPreviewHost(stats: HomeDashboardStats.previewEmpty)
-        .environment(\.colorScheme, .dark)
 }

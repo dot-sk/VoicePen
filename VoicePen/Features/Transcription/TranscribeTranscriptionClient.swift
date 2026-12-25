@@ -45,6 +45,7 @@ nonisolated final class NativeAbortToken: @unchecked Sendable {
 
 nonisolated struct TranscribeLoadedContext: @unchecked Sendable {
     var beginStream: (@Sendable (NativeAbortToken) throws -> any NativeDictationSession)?
+    var beginMeetingStream: (@Sendable (NativeAbortToken) throws -> any NativeDictationSession)?
     let id = UUID()
     let transcribe: @Sendable ([Float], NativeAbortToken, Bool) throws -> TranscriptionClientResult
 }
@@ -108,10 +109,13 @@ actor TranscribeTranscriptionClient: WhisperCppTranscribing {
         self.detectConfidentSpeech = detectConfidentSpeech ?? { speechDetector.containsConfidentSpeech($0) }
     }
 
-    func stream(model: ModelManifestModel, packets: DictationStream.Packets, preview: DictationPreview?) async throws -> TranscriptionClientResult {
+    func stream(
+        model: ModelManifestModel, packets: DictationStream.Packets, preview: DictationPreview?, meeting: Bool = false
+    ) async throws -> TranscriptionClientResult {
         let key = identity(model)
-        guard model.backendKind == .gigaAM, !inactive.contains(key), let context = contexts[key],
-            let begin = context.beginStream
+        guard model.backendKind == .gigaAM || (!meeting && model.backendKind == .nemotron),
+            !inactive.contains(key), let context = contexts[key],
+            let begin = meeting ? context.beginMeetingStream : context.beginStream
         else { throw TranscribeError.incompatibleModel }
         owners[key, default: 0] += 1
         defer { releaseOwner(key, context: context) }
@@ -121,6 +125,9 @@ actor TranscribeTranscriptionClient: WhisperCppTranscribing {
             let session = try await gate.run { try await Self.runNative { try begin(token) }.get() }
             for await packet in packets {
                 try Task.checkCancellation()
+                if meeting {
+                    guard packet.count <= 5_120, preview == nil else { throw TranscribeError.invalidAudio }
+                }
                 try await gate.run { try await Self.runNative { try session.feed(packet, preview: preview) }.get() }
             }
             try Task.checkCancellation()

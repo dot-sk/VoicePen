@@ -53,7 +53,7 @@ help:
 	@printf "  make appcast          Generate a Sparkle appcast for PACKAGE_ZIP\n"
 	@printf "  make prepare-release VERSION=1.1.0 [BUILD=42]\n"
 	@printf "  make publish-release VERSION=1.1.0\n"
-	@printf "  make generate-app-icon Generate AppIcon PNGs from the parametric source\n"
+	@printf "  make generate-app-icon Generate AppIcon PNGs from VoicePenIcon.png\n"
 	@printf "  make format           Format Swift source with swift-format\n"
 	@printf "  make format-check     Check Swift formatting without changing files\n"
 	@printf "  make lint             Run SwiftLint checks\n"

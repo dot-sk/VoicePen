@@ -1,0 +1,757 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VoicePen · Полный редизайн</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:34px 22px 80px;max-width:1120px;background:#eeeDE9;color:#212120;font:16px/1.5 -apple-system,BlinkMacSystemFont,Arial,sans-serif}
+header,nav,.bar,.row,.lights,.line{display:flex;align-items:center;gap:12px}
+header,.row,.line{justify-content:space-between}header{font-weight:600;letter-spacing:-.4px}small,.muted{color:var(--sub,#62625d);font-size:13px}
+h1{font-size:clamp(28px,4vw,48px);letter-spacing:-.045em;margin:28px 0 16px;line-height:1.1}
+button{color:inherit;background:none;border:none;cursor:pointer;font:inherit;padding:8px 13px;border-radius:9px}
+button:hover,.selected{background:#80808020}button[aria-pressed=true]{color:white;background:#292928}
+nav{flex-wrap:wrap;gap:4px;font-size:14px}#tools{margin:16px 0 12px;justify-content:space-between}
+#tools button{padding:5px 10px;font-size:13px}
+#stage{overflow:auto;border-radius:18px;box-shadow:0 12px 30px #29201017}
+.skin{--bg:#19191b;--panel:#202023;--sub:#a7a7ae;--line:#ffffff16;--ink:#f4f3ef;--accent:#ff996d;}#app{background:var(--bg);color:var(--ink);height:560px;min-width:920px;font:14px/1.45 -apple-system,BlinkMacSystemFont,Arial,sans-serif;position:relative;display:flex;overflow:hidden}
+
+.skin.light{--bg:#fff;--panel:#f4f4f6;--ink:#202123;--sub:#646469;--line:#0001;--accent:#ab4116}
+
+.lights{gap:7px;padding:20px 14px 28px}.lights i{background:#ff6259;width:11px;height:11px;border-radius:50%}.lights i+i{background:#febd32}.lights i:last-child{background:#29c840}
+
+aside{margin:8px;display:flex;align-items:center;flex-direction:column;gap:7px;padding:12px 9px;width:68px;border:1px solid var(--line);border-radius:23px;background:var(--panel);box-shadow:0 4px 12px #0001}
+.lights{gap:6px;padding:0 0 23px}.lights i{width:11px;height:11px;background:#ff6159;border-radius:50%}.lights i+i{background:#ffbf36}.lights i:last-child{background:#29c840}
+aside span{padding:10px;border-radius:13px;display:flex}aside span:last-child{margin-top:auto}aside span:nth-child(5){margin-top:22px}
+.selected,.cell:hover{background:color-mix(in srgb,var(--accent) 10%,var(--panel))}
+aside .selected,.accent{color:var(--accent)}
+main{flex:1;min-width:0;overflow:auto;padding:24px 30px}
+h2{font-size:25px;letter-spacing:-.04em;margin:0 0 16px}
+
+.grid{display:grid;grid-template-columns:1.26fr 1fr 1fr;gap:12px;margin:20px 0}
+.grid>div,.activity{background:var(--panel);border-radius:17px;padding:20px;border:1px solid var(--line)}
+
+.hero{grid-row:span 2;position:relative;overflow:hidden}
+.value{font-size:29px;letter-spacing:-.03em;font-weight:600;display:block;margin-top:8px}
+.hero .value{font-size:48px;margin:22px 0 0}
+.hero svg{width:100%;height:75px;display:block}
+.chart{display:grid;grid-template-columns:repeat(24,1fr);gap:4px;margin:14px 0 8px}
+.chart i{height:11px;border-radius:3px;background:var(--accent)}
+.list{width:262px;flex:none;padding:17px 12px;border-right:1px solid var(--line)}
+.cell{display:block;width:100%;text-align:left;padding:12px 10px;margin-bottom:3px}
+.cell div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:5px}
+.date{font-size:12px;color:var(--sub);padding:19px 10px 6px}
+.record{background:var(--ink);color:var(--bg);padding:10px;border-radius:9px;text-align:center}
+article{flex:1;padding:25px 28px}
+article p{font:14px/1.75 ui-monospace,monospace;white-space:pre-wrap;margin:26px 0}
+.rail{padding:22px 12px;border-left:1px solid var(--line);color:var(--sub)}
+.line{padding:16px 0;border-bottom:1px solid var(--line)}
+.prefs{max-width:660px;margin:0 auto}
+.tag{background:var(--line);padding:5px 12px;border-radius:14px}
+
+.compare{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,390px),1fr));gap:16px;margin-top:12px}
+.desktop{background:#68788a;position:relative;padding:16px 21px 0;height:213px;border-radius:15px;overflow:hidden}
+.mail{height:178px;padding:14px 18px;font-size:14px;background:white;color:#252525;border-radius:11px;box-shadow:0 6px 20px #0002}
+.mail .lights{padding:0}.mail p{margin:13px 0}.caret{border-right:2px solid #1274ed}
+.night .mail{background:#282828;color:#eee}.night{background:#15171a}
+.hud{position:absolute;bottom:13px;left:50%;transform:translateX(-50%);width:max-content;max-width:92%;background:var(--panel);color:var(--ink);border:1px solid color-mix(in srgb,var(--ink) 18%,transparent);box-shadow:0 4px 14px #0003;display:flex;align-items:center;gap:12px;font-size:14px;padding:10px 14px;border-radius:12px;line-height:1.4}
+.hud:empty{display:none}.hud span{max-width:285px}
+.mark{display:inline-flex;align-items:center;justify-content:center;gap:3px;height:20px;vertical-align:middle;color:var(--accent);flex:none}
+.mark i{width:3px;border-radius:3px;background:currentColor;height:var(--h)}
+.live i{animation:speak 1.1s ease-in-out infinite alternate;animation-delay:var(--delay)}
+@keyframes speak{0%{transform:scaleY(.35)}45%{transform:scaleY(1)}100%{transform:scaleY(.55)}}
+
+
+
+
+@media(prefers-reduced-motion:reduce){.live i{animation:none}}
+#steps{margin:14px 0 0}.compare strong{display:block;margin-bottom:8px}
+.a .grid{grid-template-columns:repeat(4,1fr);gap:0;border-bottom:1px solid var(--line)}
+.a .grid>div{background:transparent;border:none;border-radius:0;padding:16px 0}
+.a .grid .hero{grid-column:1/-1;background:var(--panel);border-radius:14px;padding:18px 22px}
+.a .hero svg{position:absolute;right:4%;top:20%;width:48%;height:65%}
+.a .hero .value{margin:0}.a .activity{padding:12px 0;background:none;border:none}
+.a .list{background:var(--panel);width:276px}.a .cell.selected{box-shadow:inset 3px 0 var(--accent)}
+.a article .row{border-bottom:1px solid var(--line);padding-bottom:14px}
+.a .prefs .line{padding:15px;background:var(--panel)}
+
+
+
+
+
+
+
+
+
+
+
+
+
+article{min-width:0;overflow:auto}.record{display:flex;justify-content:center;gap:9px;align-items:center;background:var(--panel);color:var(--ink);border:1px solid var(--line)}
+.a .record{background:var(--bg)}.bar .mark{margin-right:3px}
+.record{font-size:13px}.list{overflow:auto}.hud span{overflow-wrap:anywhere}
+
+#app.a{--accent:#78b3ff;--bg:#181819;--panel:#222224}
+#app.a.light{--accent:#095fbe;--bg:#fff;--panel:#f2f4f7}
+.skin.a{--accent:#78b3ff}.skin.a.light{--accent:#095fbe}
+#app aside{margin:0;border:0;border-right:1px solid var(--line);border-radius:0;box-shadow:none;padding-top:21px}
+.a aside{background:var(--bg);width:66px}.a aside .lights{margin-bottom:38px}
+aside button{display:flex;align-items:center;gap:8px;padding:11px}
+aside button:last-child{margin-top:auto}aside button:nth-child(5){margin-top:24px}
+aside button.selected{background:var(--line);color:var(--ink)}.a aside button{border-radius:50%}
+.workspace{display:flex;flex-direction:column;flex:1;min-width:0}
+.top{display:flex;align-items:center;gap:18px;padding:15px 24px;border-bottom:1px solid var(--line)}
+.top strong{margin-right:auto;font-size:21px;letter-spacing:-.6px}
+
+#rec{border-radius:22px;background:#226acc;color:white;font-size:13px;font-weight:550;padding:9px 16px}
+
+.liveState{display:flex;gap:10px;align-items:center;font-size:13px;font-variant-numeric:tabular-nums}
+.work{display:flex;min-height:0;flex:1;position:relative}
+.a .list{background:var(--bg);width:250px}.a .cell.selected{background:var(--line);box-shadow:none}
+#find{border:0;background:var(--line);padding:9px 12px;color:inherit;width:100%;border-radius:12px;font:inherit}
+#find::placeholder{color:var(--sub)}
+.a .cell div{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.a .date{font-weight:550;padding-top:14px}.a .cell{padding-block:9px}.a article{padding:30px clamp(22px,3vw,54px)}
+article h2{margin:0;font-size:22px}.meta{color:var(--sub);margin:8px 0 24px;font-size:13px}
+.turn{display:flex;gap:18px;line-height:1.55;margin-bottom:20px;font-size:15px}
+.turn small{font-variant-numeric:tabular-nums;font-size:12px;padding-top:3px}
+.turn b{display:block;font-size:13px;margin-bottom:3px}
+.inspector{width:192px;padding:24px 14px;border-left:1px solid var(--line);background:var(--panel);font-size:13px}
+
+
+
+
+
+.work:has(.inspector) article h2{font-size:17px}
+.desktop{height:260px}.mail{height:225px}
+.a .hud{flex-direction:column-reverse;gap:6px;padding:8px 14px}
+.hud span{width:min(300px,70vw);max-width:100%;text-align:left}
+.hud .processing{width:auto}
+#play{background:#242423;color:white}#steps{gap:6px}
+
+.progress{padding:0 36px 6px;font-variant-numeric:tabular-nums}
+.goal,.summary{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);padding:16px 0;gap:28px}
+.goal{padding-right:7%}.ring{width:174px;color:#67d8ae}.light .ring{color:#08795b}
+.total{font-size:clamp(60px,6.6vw,86px);font-weight:680;letter-spacing:-.065em;line-height:1.13;margin:2px 0 6px}
+.score b{color:var(--accent)}.score small{display:block;margin:6px 0}
+.curve{width:48%;color:var(--accent);overflow:visible}
+
+.summary{align-items:stretch;gap:40px;padding:13px 0}
+.week{flex:1.3}.records{flex:1}.records .line{padding:12px 0;color:var(--sub);font-size:13px}
+.records strong{color:var(--ink);font-size:15px}.records .line:last-child{border:0}
+.bars{display:flex;gap:6px;height:110px;margin:6px 0;align-items:end}
+.bars button{flex:1;font-size:12px;padding:4px;color:var(--sub);background:none}
+.bars button:hover{background:var(--line)}.bars i{display:block;margin:0 auto 6px;max-width:38px;border-radius:5px;background:var(--accent);opacity:.4}
+.bars button[aria-pressed=true]{color:var(--ink);background:none}.bars button[aria-pressed=true] i{opacity:1}
+#dayValue{font-size:13px}.progress>.line{font-size:13px;padding:11px 0}.progress .goal{padding-block:11px}.ring{width:165px}
+.shortcuts{display:flex;justify-content:center;gap:6px;border-bottom:1px solid var(--line);padding:6px 0}
+.shortcuts button{font-size:13px;padding:7px 10px;color:var(--sub)}.shortcuts button:hover{color:var(--ink)}
+.settings{position:relative;padding:15px 32px 32px}
+.group{margin:0 0 27px}.group h2{font-size:17px;margin:0 0 8px}
+.group .line{min-height:44px;padding:10px 0;font-size:14px}
+.a .group .line{padding:10px 14px}.a .group label:first-of-type{border-radius:11px 11px 0 0}
+.a .group label:last-child{border-radius:0 0 11px 11px;border:0}
+.group select{border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:4px 8px;border-radius:6px;font:inherit;font-size:13px}
+.group input{appearance:none;cursor:pointer;background:var(--sub);width:32px;height:19px;border-radius:12px;margin:0;padding:2px}
+.group input:checked{background:#2379df}
+.group input:before{content:"";display:block;width:15px;height:15px;border-radius:50%;background:white}
+.group input:checked:before{transform:translateX(13px)}
+kbd,.inspector code{font:12px ui-monospace,monospace}
+kbd{opacity:.8;margin-left:6px}aside kbd{margin-left:auto;color:var(--sub)}
+.inspector{width:218px;overflow:auto}.inspector .line{font-size:13px;padding:9px 0;gap:8px}
+.inspector code{white-space:nowrap}.inspector summary{cursor:pointer;padding:14px 0}
+.inspector details .line{padding:5px 0;font-size:12px}
+.group:last-child label:first-of-type small{font-family:ui-monospace,monospace}
+
+.a .reader{flex:1;min-width:0;display:flex;flex-direction:column}
+.a .reader .top{padding:12px 16px;gap:7px;border:0}
+.a .reader #library{margin-right:auto}.a .reader #rec{padding:7px 12px}
+.a .reader .tag{font-size:13px;padding:7px 12px}
+.a .reader article{width:min(100%,690px);margin:0 auto;padding:28px 40px 10px}
+.a .reader h2{font-size:27px}.a .reader .turn{gap:16px;margin-bottom:19px}
+.a .reader .turn b{color:var(--sub);font-weight:550;margin-bottom:2px}
+.a .reader .turn div{line-height:1.55}.a .reader article p{font:inherit;font-size:16px;line-height:1.6}.a .work .reader h2{font-size:25px}
+.a .findBar{display:flex;align-items:center;margin:10px auto 16px;width:min(calc(100% - 44px),640px);background:var(--line);border-radius:24px;padding:7px 9px 7px 18px;gap:10px}
+.a .findBar input{background:none;color:inherit;font:inherit;border:0;min-width:0;flex:1}
+.a .findBar input::placeholder{color:var(--sub)}
+.a .findBar button{background:#246fd2;color:white;border-radius:50%;width:30px;height:30px;font-size:19px;padding:0}
+.a mark{background:#f9df9470;color:inherit}.a mark.current{background:#ffcf61;color:#181818}
+.a .inspector{width:26%;min-width:225px;position:relative;background:var(--bg);text-align:center;padding:35px 16px 16px}
+.a .inspector small{display:block;margin:5px 0 22px}.a .inspector strong{font-size:17px}
+.a .inspector .line,.a .inspector details{text-align:left}
+.a .identity,.brand{display:grid;place-items:center;border-radius:50%;background:var(--line);margin:0 auto 13px;width:78px;height:78px}
+.a .identity .mark{transform:scale(1.7)}
+.a aside .lights{margin-bottom:5px}.brand{width:36px;height:36px;margin-bottom:36px}.brand .mark{transform:scale(.75)}
+#closeInfo{position:absolute;right:5px;top:3px;color:var(--sub);font-size:20px}
+.chips{display:flex;border-radius:17px;background:var(--line);padding:3px;margin-bottom:15px}
+.chips button{font-size:12px;padding:4px 2px;flex:1;border-radius:15px}
+.chips button[aria-pressed=true]{color:var(--ink);background:color-mix(in srgb,var(--ink) 13%,transparent)}
+.a .list{width:226px}.a .list #find{border-radius:20px}
+
+
+.report{padding:18px 30px 35px;font-variant-numeric:tabular-nums;--good:#69dcbe}
+.light .report{--good:#13735d}
+.report .row{gap:8px}.report h2{font-size:17px;margin:0;font-weight:600;letter-spacing:-.02em}
+.report .kpis{display:grid;grid-template-columns:1fr 1fr 1.15fr;gap:14px;padding:17px 0 20px}
+.kpis div+div{padding-left:22px;border-left:1px solid var(--line)}
+.kpis strong{display:block;font-weight:600;font-size:36px;line-height:1.28;letter-spacing:-.05em}
+
+.report small{font-size:12px}.report em{color:var(--good);font-style:normal}
+.report section{border-top:1px solid var(--line);margin:0;max-width:none;padding:17px 0}
+.report .switch{display:flex;gap:3px;background:var(--line);border-radius:9px;padding:3px}
+.report button{font-size:12px;padding:4px 10px;border-radius:6px;color:var(--sub)}
+.report button[aria-pressed=true]{color:var(--ink);background:var(--panel);box-shadow:0 1px 3px #0001}
+#hours{display:flex;height:110px;gap:3px;align-items:end;margin:9px 0}
+#hours button{flex:1;padding:0 1px;background:none;box-shadow:none;font-size:11px}
+#hours i{display:block;border-radius:3px 3px 0 0;background:var(--accent);opacity:.54;margin-bottom:5px}
+#hours button[aria-pressed=true] i,#hours button:hover i{opacity:1}
+#hours button[aria-pressed=true]{color:var(--accent)}
+.report .note{font-size:14px;margin:8px 0}.report .sub{font-size:12px;color:var(--sub)}
+.report table{border-collapse:collapse;width:100%;margin-top:8px;font-size:13px}
+.report th,.report td{text-align:right;padding:7px 0;border-bottom:1px solid var(--line)}
+.report th{font-weight:400;color:var(--sub)}.report td:first-child,.report th:first-child{text-align:left}
+.report label{display:flex;align-items:center;gap:10px;font-size:13px}
+.report input{accent-color:var(--accent);flex:1;min-width:100px}
+.report .calc{padding:15px 0;font-size:15px}
+.report .railbar{display:flex;height:8px;margin:8px 0;border-radius:4px;overflow:hidden;background:var(--line)}
+.report .railbar i{background:var(--accent)}
+.report .railbar i+i{background:var(--good)}
+.report .breakdown{margin-top:10px;display:grid;grid-template-columns:1fr 1fr;gap:28px}
+.report .breakdown b{display:block;font-size:20px;margin-top:3px}
+
+#scenario{margin:0 0 16px;gap:6px}#scenario button{font-size:14px}#restart{margin-left:auto}button:disabled{opacity:.45;cursor:default}
+#screen{position:relative;min-width:920px;height:560px;isolation:isolate}
+#app[hidden],#desktop[hidden],#beacon:empty{display:none}
+#screen .reserve{width:128px;flex-shrink:0;height:35px}
+#screen .reader .reserve{width:0}
+#screen.capturing .reader .top{padding-right:146px;min-height:62px}
+#screen.capturing .reader{position:relative}
+#screen.capturing .work:has(.inspector) .reader .top{padding-right:18px}
+#screen.capturing .a .inspector{padding-top:68px}
+#screen.capturing #closeInfo{left:6px;right:auto;top:10px}
+#beacon{position:absolute;z-index:5;right:17px;top:13px;display:flex;flex-direction:column;align-items:flex-end;gap:7px;pointer-events:none;color:var(--ink);font:14px -apple-system,BlinkMacSystemFont,Arial,sans-serif}
+#beacon>*{pointer-events:auto}
+#screen.elsewhere #beacon{top:42px}
+#screen{--glass:color-mix(in srgb,var(--panel) 70%,transparent);--rim:#ffffff32;--shine:#ffffff19}
+#screen.light{--glass:#ffffffe0;--rim:#00000025;--shine:#ffffffcc}
+#timer,.recPanel,#screen .findBar,#screen .reader .tag,#screen .shortcuts,#screen #app aside,.hud{
+ -webkit-backdrop-filter:blur(24px) saturate(155%);backdrop-filter:blur(24px) saturate(155%);
+ background:linear-gradient(155deg,var(--shine,#ffffff15),transparent 40%,#ffffff06),var(--glass,#222d);
+ border:1px solid var(--rim,#ffffff2b);box-shadow:inset 0 1px 0 #ffffff20,0 3px 12px #00000014
+}
+.skin.light .hud{--glass:#ffffffe6;--rim:#0002}
+#screen #app aside{margin:7px;border-radius:20px;padding-top:13px}
+#screen .shortcuts{border-width:0 0 1px}
+#timer{display:flex;align-items:center;gap:11px;height:36px;border-radius:22px;padding:0 15px;box-shadow:inset 0 1px 1px #ffffff29,0 3px 13px #0002}
+#timer:hover{border-color:var(--sub)}
+#elapsed{font-size:14px;letter-spacing:.02em;font-variant-numeric:tabular-nums;font-weight:600}
+.pulse{height:10px;width:10px;border-radius:50%;background:#ff474f;position:relative;box-shadow:inset 0 1px 1px #ffffff70,0 0 0 3px #ff474f24}
+.pulse:after{content:"";position:absolute;inset:0;border-radius:inherit;border:1.5px solid #ff5359;animation:breathe 2.2s ease-out infinite}
+@keyframes breathe{0%{transform:scale(1);opacity:.85}78%,100%{transform:scale(2.35);opacity:0}}
+.recPanel{width:267px;border-radius:18px;padding:17px}
+.sources{color:var(--ink);opacity:.84;margin:7px 0 15px;font-size:13px}
+.recPanel button{border-radius:20px;background:var(--line);font-size:13px}
+#stop{background:#bd2531;color:#fff}
+#desktop{height:100%;background:radial-gradient(ellipse at 82% 10%,#808ec0,transparent 55%),linear-gradient(122deg,#1d3043,#496985 48%,#ac806c);overflow:hidden}
+.macbar{display:flex;justify-content:space-between;background:#10182640;color:white;font:13px/28px -apple-system,Arial;padding:0 18px}
+.editor{background:#181b22;color:#e3e3ed;border:1px solid #ffffff40;border-radius:13px;margin:40px 10% 0 7%;height:440px;box-shadow:0 20px 60px #0004}
+.editorbar{display:flex;align-items:center;gap:8px;padding:14px 18px;font-size:13px;border-bottom:1px solid #8883}
+.editorbar i{width:11px;height:11px;border-radius:50%;background:#ff6057}.editorbar i+i{background:#ffc043}.editorbar i:last-child{background:#28c941}
+.editor pre{font:15px/1.85 ui-monospace,monospace;margin:22px}.editor em{font-style:normal;color:#ef94c7}.editor b{color:#8ed8cc;font-weight:500}.editor small{color:#8999a9}
+.light .editor{background:#fcfbfa;color:#162636}.light .editor em{color:#982067}.light .editor b{color:#046959}
+@media(prefers-reduced-motion:reduce){.pulse:after{animation:none}}
+@media(prefers-reduced-transparency:reduce),(prefers-contrast:more){#screen,.skin .hud{--glass:var(--panel)}#screen #beacon>*{background:var(--panel)}}
+
+.year{--shade:#35d38b;--zero:color-mix(in srgb,var(--ink) 9%,var(--bg));--gap:3px}
+.light .year{--shade:#047345}
+#yearMap{display:grid;grid-template-columns:30px repeat(53,minmax(0,1fr));grid-template-rows:16px repeat(7,clamp(10px,1vw,14px));gap:var(--gap);margin:12px 0;font-size:10px;color:var(--sub);align-items:center}
+#yearMap button,.legend i{border-radius:2px;background:color-mix(in srgb,var(--shade) var(--amount,0%),var(--zero));padding:0;height:100%;width:100%;border:0}
+#yearMap button[data-unknown],.legend i.unknown{background:transparent;box-shadow:inset 0 0 0 1px var(--line)}
+#yearMap button[data-partial],.legend i.partial{background:repeating-linear-gradient(135deg,var(--zero) 0 2px,var(--sub) 2px 3px)}
+#yearMap button:hover,#yearMap button:focus-visible,#yearMap button[aria-current=true]{outline:1.5px solid var(--ink);outline-offset:1px}
+.legend{display:flex;align-items:center;gap:4px;color:var(--sub);font-size:11px}
+.legend i{width:11px;height:11px;display:inline-block}
+#dayInfo{font-size:12px;min-height:18px}
+.year .sub{margin-top:7px;font-size:11px}
+
+.mascot{display:flex;gap:40px;align-items:center;margin:36px 0 42px}
+.mascot h1{margin:0}.mascot p{max-width:640px;margin:12px 0 0}
+.sizes{display:flex;gap:12px;align-items:flex-end}
+.sizes img,.brand img{border-radius:23%;display:block}
+.sizes img{filter:drop-shadow(0 2px 2px #1112)}
+.brand{background:none}
+#previewTools{margin-bottom:14px;flex-wrap:wrap;font-size:13px}#previewTools #steps{margin:0;gap:1px}
+#previewTools button{padding:7px 10px}
+#compare .desktop{height:310px;background:linear-gradient(130deg,#6a83a1,#a5b4ce 65%,#849bbe);padding:17px 7%}
+#compare .desktop.night{background:linear-gradient(145deg,#293346,#53637a)}
+#compare .mail{height:255px;font-size:15px;max-width:760px;margin:auto;padding:16px 25px}
+#compare .mail .row{border-bottom:1px solid #9993;padding-bottom:12px;font-size:13px}
+#compare .hud{width:374px;max-width:95%;bottom:12px;padding:0;display:flex;align-items:center;gap:5px;background:none;border:0;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none;pointer-events:none}
+#compare .hud span,#compare .signalMark{background:linear-gradient(155deg,#ffffff16,transparent),#151820df;color:#fff;box-shadow:inset 0 0 0 1px #ffffff38,0 3px 9px #0002;backdrop-filter:blur(20px) saturate(155%);-webkit-backdrop-filter:blur(20px) saturate(155%)}
+#compare .hud span{width:fit-content;max-width:100%;padding:9px 16px;font-size:15px;line-height:21px;border-radius:15px;text-align:center;max-height:60px;overflow:hidden}
+.signalMark{height:33px;padding:0 12px;border-radius:12px;display:flex;align-items:center;gap:4px}
+.signalMark i{height:var(--h);width:3px;border-radius:4px;background:currentColor;animation:meter .84s ease-in-out infinite alternate;animation-delay:var(--d)}
+#compare .signalMark{color:#ffb297;border-radius:19px;gap:3px}
+#compare .signalMark i{width:4px}
+#compare .hud span{border-radius:22px}
+.signalMark time{font:500 13px/1 -apple-system,BlinkMacSystemFont,sans-serif;font-variant-numeric:tabular-nums;color:white;margin-left:5px}
+#cancelDemo:disabled{opacity:.45;cursor:default}
+@keyframes meter{from{transform:scaleY(.28)}40%{transform:scaleY(.82)}65%{transform:scaleY(.48)}to{transform:scaleY(1)}}
+@media(prefers-reduced-motion:reduce){.signalMark i{animation:none}}
+@media(prefers-reduced-transparency:reduce),(prefers-contrast:more){#compare .hud span,#compare .signalMark{background:#171921}}
+@media(max-width:760px){.mascot{align-items:flex-start;flex-direction:column;gap:22px}.sizes img:first-child{width:120px}}
+</style>
+<link rel="stylesheet" href="redesign.css">
+<header>VoicePen <small>macOS · Макет</small></header>
+<section class="mascot">
+<div class="sizes"><img src="mascots/pixel.png" width="160" alt="Пиксельный листок с карандашом на фиолетовом фоне"><img src="mascots/pixel.png" width="64" alt=""><img src="mascots/pixel.png" width="32" alt=""><img src="mascots/pixel.png" width="16" alt=""></div>
+<div><h1>Листик</h1>
+<p>В боковой панели Листик моргает и следит глазами за курсором. Во время диктовки он шевелит карандашом в такт речи, а после вставки текста довольно кивает.</p>
+<p class="muted">В макете показан один кадр. Иконка в Dock статична. Когда окно закрыто, диктовку показывает только «Реплика».</p></div>
+</section>
+<h3 id="stream">Индикатор диктовки · Реплика</h3>
+<div class="row" id="previewTools"><button id="play">▶ Показать стриминг</button><nav id="steps"><button>До нажатия</button><button>Слушает</button><button>Черновик</button><button>Обработка</button><button>После вставки</button><button>Две строки</button><button>С 00:28</button></nav><button id="cancelDemo">Отменить диктовку</button><button id="paper">Темный фон</button></div>
+<div id="compare"></div>
+
+<p class="muted">Нажми «С 00:28», чтобы увидеть появление таймера на 30-й секунде. Отмена убирает черновик без вставки. Демонстрация не включает микрофон. При стриминге черновик может меняться. В письмо попадает только итоговый текст.</p>
+<h3>Окно VoicePen</h3>
+<p>Попробуй Quick History в редакторе и ⌘K в окне VoicePen. Если браузер забирает сочетание, используй кнопки. Нажми на Листика, чтобы увидеть его реакции.</p>
+<nav id="scenario"><button id="native">VoicePen</button><button id="external">Другое приложение</button><button id="quiet">15 минут тишины</button><button id="restart">Начать пример заново</button></nav>
+<nav id="tools"><div id="views"><button>Статистика</button><button>Встречи</button><button>История диктовок</button><button>Настройки</button></div><button title="Commands (⌘K)" id="commands">Команды ⌘K</button><button title="Quick History (⌃⇧H)" id="quick">Quick History ⌃⇧H</button><button id="theme"></button></nav>
+<div id="stage"><div id="screen" lang="en">
+<div id="app"></div>
+<div id="desktop" hidden>
+<div class="macbar">◆　 Editor　　 File　　 Edit　　 View　　 Window <span><button id="tray" aria-label="VoicePen" title="Open VoicePen"></button>　 Fri　 10:34</span></div>
+<div class="editor"><div class="editorbar"><i></i><i></i><i></i>　　 Review.swift</div>
+<pre><small> 1</small>　 <em>import</em> SwiftUI
+<small> 2</small>
+<small> 3</small>　 <em>struct</em> <b>Review</b>: View {
+<small> 4</small>　　 <em>let</em> transcript: <b>String</b>
+<small> 5</small>
+<small> 6</small>　　 <em>var</em> body: <em>some</em> View {
+<small> 7</small>　　　 ScrollView {
+<small> 8</small>　　　　 Text(transcript)
+<small> 9</small>　　　　　 .textSelection(.enabled)
+<small>10</small>　　　 }
+<small>11</small>　　 }
+<small>12</small>　 }</pre><div class="editorInput"><label for="target">//</label><input id="target" placeholder="Insert a dictation here…" autocomplete="off"><button id="insertMenu">Quick History　⌃⇧H</button></div></div>
+</div>
+<div id="beacon"></div><div id="toast" role="status" hidden></div></div></div>
+<p class="muted">Интерактивный эскиз. Запись имитируется, доступ к микрофону не запрашивается. Содержимое вымышлено. Параметры меняются только в макете. Вставка работает в редакторе макета, копирование — во внутреннем буфере с кнопкой вставки. Экспорт PNG сохраняет реальную картинку. История и статистика — независимые примеры. Переключатели над окном нужны только для сравнения.</p>
+<div id="caption"></div>
+<section>
+<h3>Запись на виду</h3>
+<p>В окне VoicePen таймер занимает место кнопки записи. Когда работаешь в другом приложении, тот же таймер остается в правом верхнем углу рабочего экрана под строкой меню. Пульсирует только ободок точки. Цифры не меняют ширину. Нажатие показывает источники звука и отдельную кнопку остановки.</p>
+<p>Предлагаю объединить постоянный индикатор с напоминанием о тишине. Через 15 минут без сигнала показываем причину в том же месте. Можно продолжить запись или остановить ее. Тишина сама по себе не останавливает встречу. В макете таймер и тишина имитируются.</p>
+<p>Liquid Glass имитируется в навигации, поиске, индикаторе и элементах управления. Для нативной версии проверить контраст на светлых и темных окнах, системные настройки уменьшения движения и прозрачности, перекрытие кнопок других приложений, показ экрана, несколько мониторов и Spaces. При отсутствии поддержки стекла использовать системный материал.</p>
+<h3>Как читать цифры</h3>
+<p>Темп диктовки — число распознанных слов за минуту записи с учетом пауз. Встречи считаются отдельно. Длительность удержания клавиши и паузы влияют на темп, поэтому это лишь приближение к скорости речи.</p>
+<p>Для оценки экономии из времени ручного набора вычитаем длительность записи и время от отпускания клавиши до попытки вставки. Учитываем и отрицательную разницу. Скорость печати по умолчанию взята из VoicePen. Фактическая скорость, исправления, параллельная работа и успешность вставки неизвестны.</p>
+<p>Для сравнения берем два соседних периода по 30 полных дней. Время московское. Час определяется по дате записи в истории. Значения зависят от сохранности истории. Содержимое диктовок для расчета не требуется.</p>
+</section>
+<section>
+<h3>Для кого проектируем</h3>
+<p>VoicePen рассчитан на людей, которые уверенно настраивают рабочие инструменты. Показываем горячие клавиши рядом с командами, даем прямой доступ к конфигу и объясняем сбои конкретными действиями. Знание терминов распознавания речи не предполагаем.</p>
+<p>В истории важнее всего быстро найти и забрать текст. Если результат задержался, в Details можно посмотреть модель и время обработки по этапам. Показываем только доступные измерения. Время до попытки вставки не подтверждает, что другое приложение приняло текст.</p>
+<h3>Выбранные улучшения</h3>
+<p>Это план для нативного приложения. В макете сочетания действуют в пределах страницы. Модели, встречи и диктовки имитируются. Данные сбрасываются при перезагрузке.</p>
+<ol>
+<li><b>Диктовка.</b> С 00:30 добавлять в «Реплику» время от начала записи. При отмене схлопывать индикатор и убирать черновик без вставки. С Reduce Motion скрывать сразу. Таймер встречи остается самостоятельным.</li>
+<li><b>История.</b> При наведении на строку диктовки показывать Copy, Insert Again и Delete. Сохранить подтверждение удаления, доступ с клавиатуры и через контекстное меню. Для выделенного фрагмента добавить Add to Dictionary. Подставить выделение как вариант распознавания, дать ввести правильное написание и явно подтвердить сохранение.</li>
+<li><b>Quick History.</b> Глобальное сочетание открывает последние диктовки поверх рабочего приложения даже при закрытом окне VoicePen. Стрелки меняют выбор, Enter возвращает фокус и вставляет в исходное поле, ⌘C копирует, Esc закрывает без изменений. Если исходное поле недоступно, предложить копирование. Комбинацию выбрать после проверки конфликтов.</li>
+<li><b>Команды и настройки.</b> В окне VoicePen ⌘K открывает поиск по действиям, моделям, настройкам и словарю. ⌘, открывает единое полотно настроек с фокусом в поиске. Переход к параметру раскрывает его группу. У кнопок с командами показывать актуальные сочетания в подсказках. У относительных дат показывать точные дату и время при наведении и для VoiceOver.</li>
+<li><b>Статистика.</b> Сравнить соседние равные периоды по словам и диктовкам. Показать личный темп, пиковый час по числу диктовок, среднюю длительность диктовки, число активных дней за 30 дней и сколько слов осталось до нового дневного рекорда. Для ожидания после отпускания клавиши использовать среднее время до попытки вставки только по записям с замером. Если предыдущий период пуст, показать абсолютные числа без процентов.</li>
+<li><b>Калибровка и итоги.</b> Короткий тест набора с образцом текста предлагает личную скорость печати для оценки экономии времени. Сохранить ручную настройку. Раз в неделю показывать на экране статистики итог за завершенную неделю со сравнением с предыдущей. Дать сохранить картинку за месяц с Листиком и агрегатами. Перед экспортом показать превью без текстов, путей и названий встреч.</li>
+<li><b>Модели.</b> Различать выбор модели, наличие файлов на диске и фактическую готовность в памяти. Показывать, когда потребуется холодный запуск. По замерам конкретной модели считать секунды распознавания на минуту аудио как 60 × сумму времени распознавания / сумму длительностей тех же записей. Исключить неизвестные и нулевые длительности. Потоковое распознавание показывать отдельно при наличии сопоставимого замера.</li>
+<li><b>Листик.</b> Фиолетовые клетки годового календаря, пиксельный кубок у рекорда и галочка после копирования. Иллюстрации для пустой истории, словаря и поиска без результатов. Реакции на загрузку модели, обработку и ошибку. В меню macOS проверить монохромный силуэт с красной точкой записи встречи. В About — крупный Листик, реагирующий на нажатие.</li>
+</ol>
+<p><b>Срабатывания словаря.</b> Для каждого правила хранить локально число замен и дату последней. Каждая фактическая замена добавляет единицу, даже если правило сработало несколько раз в одном тексте. Считать во всех вызовах нормализации, включая диктовку, встречи, предпросмотр импорта и повторную обработку. В подсказке к счетчику пояснить, что он включает предпросмотры и повторы. Подсвечивать давно не срабатывавшие правила только после достаточного периода наблюдения. Для правил без истории измерений показывать «Нет данных».</p>
+<h3>План визуального редизайна</h3>
+<p><b>Макеты утверждены 25 декабря 2026 года.</b> Вариант A и интерактивные примеры на этой странице служат ориентиром для реализации в VoicePen. Поведение приложения фиксируем в OpenSpec до внесения изменений в код.</p>
+<p>Выбран индикатор «Реплика». Четыре теплых штриха остаются на месте при обновлении черновика. Для варианта A выбрана иконка с пиксельным Листиком. Внешний индикатор остается без персонажа.</p>
+<p>У <a href="https://crossframe.co/mac/meta-muse?theme=dark">Meta Muse</a> берем структуру окна. В Home &amp; Chat видны вертикальная панель, кнопка Chats, контекстные действия и нижняя строка ввода. В Spaces рядом с иконками появляется второй столбец с поиском. В VoicePen используем его для истории, а правую панель профиля адаптируем под сведения об аудио и обработке. Поиск по расшифровке внизу — предложение для VoicePen.</p>
+<ol>
+<li><b>Проверить приоритет окна.</b> В истории много коротких диктовок и длительные встречи. Открытия разделов не измерялись. Гипотеза для проверки — при первом открытии показывать Meetings, а статистику оставить в отдельном разделе. При повторном показе окна сохранять место работы. Сравнить скорость запуска встречи, поиска фразы и возвращения к прошлой записи.</li>
+<li><b>Два независимых сценария.</b> Диктовка работает по глобальной клавише в текущем приложении, включая закрытое окно VoicePen. Встречу запускают явной кнопкой в окне. Оставить существующие быстрые команды, доступ к остановке и напоминание о тишине. Проверить конфликт режимов, отсутствие разрешений и запись без модели.</li>
+<li><b>Перед реализацией обновить OpenSpec.</b> В main-window-activity-bar-navigation описать стартовый раздел, возврат, доступ к статистике и единую форму настроек. Согласовать изменения с simplify-voicepen-navigation. Для статистики описать вычисления и неполные данные. В shared-transcript-workspace зафиксировать поиск, компоновку, выбор и копирование. Для meeting-recording-mode согласовать с remind-about-ongoing-meeting-recordings один индикатор при смене разделов, закрытии окна, тишине и остановке. Сохранить команды меню, предельное время и предупреждение. При остановке или сбое сразу убрать индикатор записи. Не перехватывать фокус при показе. Для push-to-talk-dictation-pipeline сохранить экран, фокус и вставку. Сопоставить сценарии с автотестами до реализации.</li>
+<li><b>Реализовать сквозной сценарий.</b> Сначала окно, запуск встречи, переход между записями, остановка, обработка и восстановление. Затем история диктовок, копирование и повторная вставка. В прототипе первые слова служат ориентиром без генерации заголовков. Показывать время и спикеров только при наличии данных. Для A отдельно описать локальный поиск в открытом тексте, переключение панелей и сохранение позиции чтения. Сохранить доступ к метаданным и аудио через инспектор. Проверить длинный текст, пустой архив, скрытые детали и узкое окно.</li>
+<li><b>Статистика.</b> Отдельно вычислять темп диктовки, оценку времени, задержки, распределения по часам, дням и длине записи. Под сводкой за 30 дней показать 365 полных дней по неделям с понедельника. Переключать слова и диктовки, при выборе показывать обе величины. Обозначить дни до первой записи и неполные счетчики. Проверить границы недель, високосный год и клавиатуру. Сравнить соседние периоды и дать раскрыть исходные числа. Показать покрытие данных. Не заменять неизвестные значения нулями. Проверить неполные записи, отрицательную экономию, пустые периоды, границы дней и пересчет после удаления. Не читать тексты для сводки.</li>
+<li><b>Настройки.</b> Заменить переключатель разделов одной прокручиваемой формой. Ссылки из других экранов прокручивают к нужной группе. Сохранить немедленное применение через контроллер, зависимые поля, системные действия и доступ по ⌘,. Проверить клавиатурную навигацию и раскрытие дополнительных параметров.</li>
+<li><b>Остальные окна и состояния.</b> Применить выбранные стили к Dictionary, Models и Modes. Сохранить доступность команд, привязки настроек и нативное меню AppKit. Проверить читаемость HUD и напоминания о встрече поверх светлого и темного фона без изменения их поведения.</li>
+<li><b>Приемка.</b> Выполнить строгую валидацию OpenSpec, make test и make build, сравнить реальные снимки до и после. Проверить клавиатуру, VoiceOver, контраст, уменьшение движения и прозрачности. С закрытым окном продиктовать текст в нескольких приложениях и Spaces, проверить фокус и вставку. Сопоставить реальные снимки с выбранным вариантом.</li>
+</ol></section>
+<script>
+const $=id=>document.getElementById(id)
+let view=0,light=false,entry=0,recording=false,details=false,query=""
+let library=false,processing=false
+let phase=2,started=Date.now()-1920000,external=false,expanded=false,quiet=false
+function elapsed(){
+ const seconds=Math.floor((Date.now()-started)/1000)
+ return (seconds>=3600?[Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60]:[Math.floor(seconds/60),seconds%60]).map(n=>String(n).padStart(2,'0')).join(':')
+}
+setInterval(()=>{if($('elapsed'))$('elapsed').textContent=elapsed()},500)
+const captionText='Кнопка раздела открывает список слева. Справа — сведения о выбранной записи. Обе панели можно закрыть для чтения. Нижнее поле ищет только в открытом тексте.'
+function mark(live=false){
+ return '<b aria-hidden="true" class="mark '+(live?'live':'')+'">'+[7,15,20,12,6].map((h,i)=>'<i style="--h:'+h+'px;--delay:-'+i*.27+'s"></i>').join('')+'</b>'
+}
+const paths=['M2 21H22M3 21V13H9V21M9 13V8H15V21M15 8V3H21V21','M2 9V15M7 5V19M12 2V22M17 7V17M22 10V14','M9 5A3 3 0 0 1 15 5V12A3 3 0 0 1 9 12ZM5 11Q5 19 12 19T19 11M12 19V22','M12 6Q7 3 2 5V19Q7 17 12 20Q17 17 22 19V5Q17 3 12 6V20','M2 7L12 2L22 7L12 12ZM2 12L12 17L22 12M2 17L12 22L22 17','M3 7H8M12 7H21M3 17H13M17 17H21M8 5H12V9H8ZM13 15H17V19H13Z']
+const icon=i=>'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="'+paths[i]+'"/></svg>'
+const lights='<div class="lights"><i></i><i></i><i></i></div>'
+const texts=['Let’s move the first test to Thursday.','I’ll send the invitations this afternoon.','The title wraps when the inspector opens.','Let’s compare notes on Monday.']
+const times=['10:30','09:15','16:00','11:20']
+const sample={"now":{"count":1150,"days":26,"words":22927,"duration":13960.93,"delay":485.46,"pace":98.53,"median":8.0,"size":13.0,"latency":425,"p90":670},"prev":{"count":1020,"days":26,"words":20156,"duration":12303.12,"delay":446.07,"pace":98.3,"median":8.1,"size":13.0,"latency":443,"p90":679},"hours":[[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0],[23,431],[63,1254],[88,2073],[76,1449],[97,1709],[184,3677],[151,2858],[117,2419],[82,1637],[70,1477],[68,1620],[42,646],[31,636],[24,506],[24,412],[10,123]],"tiers":[[341,1844,1108.69],[532,7795,4751.87],[193,6405,3915.49],[84,6883,4184.88]],"period":"Nov 25 \u2013 Dec 24, 2026","meetings":26,"meetingTime":"15h 20m","lifetime":9120,"allWords":147000,"missing":0}
+const fmt=n=>n.toLocaleString('en-US')
+const percent=n=>Math.round(n*100)+'%'
+const timeText=s=>{const m=Math.round(Math.abs(s)/60);return (m>=60?Math.floor(m/60)+'h ':'')+m%60+'m'}
+let typing=65,metric=0,hour=-1
+const yearData=[[0,0,0],[0,0,0],[35,517,0],[0,0,0],[27,407,0],[11,168,0],[38,565,0],[60,904,0],[20,293,0],[58,864,0],[12,186,0],[12,172,0],[89,1334,0],[0,0,0],[0,0,0],[0,0,0],[23,341,0],[67,1008,0],[46,690,0],[0,0,0],[95,1420,0],[0,0,0],[15,217,0],[0,0,0],[0,0,0],[0,0,0],[0,0,0],[4,53,0],[88,1322,0],[95,1420,0],[9,133,0],[3,49,0],[16,241,0],[3,45,0],[0,0,0],[5,69,0],[5,82,0],[33,500,0],[24,360,0],[0,0,0],[13,191,0],[3,49,0],[15,219,0],[36,545,0],[17,255,0],[0,0,0],[29,441,0],[40,602,0],[0,0,0],[0,0,0],[12,172,0],[3,45,0],[6,88,0],[20,301,0],[12,173,0],[65,966,0],[15,229,0],[0,0,0],[0,0,0],[29,428,0],[62,927,0],[0,0,0],[19,277,0],[0,0,0],[35,529,0],[3,47,0],[15,228,0],[0,0,0],[0,0,0],[15,230,0],[47,702,0],[55,815,0],[90,1346,0],[25,370,0],[95,1416,0],[62,934,0],[25,366,0],[0,0,0],[55,819,0],[0,0,0],[51,757,0],[47,697,0],[4,53,0],[82,1230,0],[9,134,0],[7,100,0],[17,259,0],[91,1356,0],[6,87,0],[6,90,0],[0,0,0],[0,0,0],[17,250,0],[3,49,0],[42,625,0],[0,0,0],[0,0,0],[66,984,0],[23,346,0],[0,0,0],[3,46,0],[35,518,0],[3,50,0],[0,0,0],[25,379,0],[0,0,0],[74,1105,0],[78,1173,0],[0,0,0],[57,852,0],[85,1265,0],[0,0,0],[26,396,0],[12,176,0],[0,0,0],[24,362,0],[5,76,0],[4,52,0],[0,0,0],[40,602,0],[33,487,0],[98,1510,0],[0,0,0],[4,57,0],[0,0,0],[0,0,0],[4,53,0],[25,373,0],[15,218,0],[77,1157,0],[74,1103,0],[0,0,0],[15,220,0],[7,101,0],[59,884,0],[88,1320,0],[3,50,0],[81,1215,0],[0,0,0],[0,0,0],[7,106,0],[7,110,0],[6,87,0],[39,584,0],[42,627,0],[54,809,0],[0,0,0],[0,0,0],[0,0,0],[0,0,0],[5,68,0],[62,921,0],[3,48,0],[0,0,0],[0,0,0],[0,0,0],[11,164,0],[6,94,0],[26,392,0],[0,0,0],[51,761,0],[55,827,0],[15,218,0],[4,59,0],[19,290,0],[4,58,0],[6,89,0],[0,0,0],[0,0,0],[42,624,0],[52,781,0],[0,0,0],[36,536,0],[0,0,0],[28,416,0],[0,0,0],[5,75,0],[25,373,0],[16,238,0],[0,0,0],[26,385,0],[0,0,0],[9,131,0],[0,0,0],[98,1462,0],[0,0,0],[4,56,0],[3,45,0],[6,93,0],[98,1468,0],[21,314,0],[0,0,0],[23,343,0],[26,395,0],[26,387,0],[58,865,0],[92,1377,0],[0,0,0],[18,263,0],[0,0,0],[42,622,0],[0,0,0],[0,0,0],[0,0,0],[6,95,0],[75,1118,0],[6,91,0],[0,0,0],[95,1425,0],[56,844,0],[5,81,0],[0,0,0],[83,1239,0],[7,99,0],[101,1509,0],[0,0,0],[6,95,0],[0,0,0],[80,1196,0],[8,120,0],[27,410,0],[28,425,0],[0,0,0],[7,110,0],[38,562,0],[3,47,0],[25,370,0],[70,1041,0],[33,486,0],[0,0,0],[6,86,0],[62,921,0],[0,0,0],[46,693,0],[38,574,0],[0,0,0],[0,0,0],[0,0,0],[0,0,0],[77,1151,0],[0,0,0],[14,215,0],[18,274,0],[39,583,0],[0,0,0],[0,0,0],[15,223,0],[0,0,0],[101,1507,0],[0,0,0],[0,0,0],[20,292,0],[0,0,0],[0,0,0],[0,0,0],[21,309,0],[0,0,0],[0,0,0],[10,152,0],[0,0,0],[60,902,0],[55,828,0],[0,0,0],[83,1242,0],[3,45,0],[56,830,0],[41,614,0],[3,45,0],[26,396,0],[26,382,0],[0,0,0],[58,862,0],[63,945,0],[99,1487,0],[21,320,0],[5,71,0],[61,911,0],[24,357,0],[56,842,0],[3,46,0],[0,0,0],[0,0,0],[0,0,0],[0,0,0],[97,1455,0],[0,0,0],[0,0,0],[0,0,0],[0,0,0],[3,45,0],[75,1115,0],[11,159,0],[0,0,0],[0,0,0],[34,510,0],[0,0,0],[7,99,0],[32,484,0],[97,1445,0],[0,0,0],[98,1461,0],[3,47,0],[12,181,0],[0,0,0],[0,0,0],[55,1093,0],[0,0,0],[46,907,0],[21,408,0],[3,68,0],[0,0,0],[84,1651,0],[0,0,0],[31,603,0],[40,795,0],[94,1858,0],[4,79,0],[29,582,0],[36,704,0],[57,1130,0],[55,1096,0],[56,1111,0],[58,1138,0],[6,127,0],[0,0,0],[66,1299,0],[35,683,0],[13,253,0],[66,1312,0],[23,463,0],[17,342,0],[14,272,0],[14,276,0],[87,1714,0],[10,192,0],[49,987,0],[8,158,0],[4,72,0],[0,0,0],[77,1529,0],[109,2174,0],[82,1626,0],[67,1339,0],[18,349,0],[120,2387,0],[6,118,0],[53,1063,0],[0,0,0],[0,0,0],[76,1519,0],[104,2083,0],[0,0,0],[4,90,0],[21,426,0],[4,84,0],[4,79,0],[42,834,0],[28,555,0],[89,1766,0],[29,584,0],[93,1857,0],[24,478,0],[4,71,0],[14,277,0],[21,422,0]]
+let calendarMetric=1,chosenDay=364
+const dayName=i=>new Date(Date.UTC(2025,11,25+i)).toLocaleDateString('en-US',{timeZone:'UTC',weekday:'short',month:'short',day:'numeric',year:'numeric'})
+function dayInfo(i){
+ const row=yearData[i]
+ return dayName(i)+' · '+(!row?'Before saved history':row[0]===0?'No saved dictations':fmt(row[0])+' dictations · '+(row[2]?fmt(row[2])+' missing word counts':fmt(row[1])+' words'))
+}
+function yearChart(){
+ const active=yearData.filter(r=>r&&r[0]).length
+ return '<section class="year"><div class="row"><h2>Last 365 days　<small>'+active+' active days</small></h2><div class="switch"><button data-year="1">Words</button><button data-year="0">Dictations</button></div></div><div id="yearMap"></div><div class="row"><span id="dayInfo"></span><span class="legend">Less '+[0,24,46,72,100].map(n=>'<i style="--amount:'+n+'%"></i>').join('')+' More</span></div><div id="yearNote" class="sub"></div></section>'
+}
+function plotYear(){
+ const year=$('yearMap'),values=yearData.filter(r=>r&&r[calendarMetric]>0&&!(calendarMetric&&r[2])).map(r=>r[calendarMetric]).sort((a,b)=>a-b)
+ const cuts=[.25,.5,.75].map(v=>values[Math.floor(v*values.length)])
+ year.replaceChildren()
+ function place(node,x,y){
+  node.style.gridColumn=x
+  node.style.gridRow=y
+  year.append(node)
+ }
+ for(let i=0;i<7;i+=2){
+  const label=document.createElement('span')
+  label.textContent=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][i]
+  place(label,1,i+2)
+ }
+ function pick(i,focus){
+  const old=year.querySelector('[aria-current=true]')
+  if(old){old.removeAttribute('aria-current');old.tabIndex=-1}
+  chosenDay=i
+  const cell=year.querySelector('[data-index="'+i+'"]')
+  cell.tabIndex=0;cell.setAttribute('aria-current','true')
+  $('dayInfo').textContent=dayInfo(i)
+  if(focus)cell.focus({preventScroll:true})
+ }
+ yearData.forEach((v,i)=>{
+  const t=new Date(Date.UTC(2025,11,25+i)),col=2+Math.floor((i+3)/7)
+  if(t.getUTCDate()===1){
+   const month=document.createElement('span')
+   month.textContent=t.toLocaleDateString('en-US',{month:'short',timeZone:'UTC'})
+   place(month,col,1)
+  }
+  const cell=document.createElement('button')
+  cell.dataset.index=i;cell.tabIndex=-1;cell.setAttribute('aria-label',dayInfo(i))
+  if(!v)cell.dataset.unknown=''
+  else if(calendarMetric&&v[2])cell.dataset.partial=''
+  else if(v[calendarMetric])cell.style.setProperty('--amount',[24,46,72,100][cuts.filter(c=>v[calendarMetric]>c).length]+'%')
+  cell.onmouseenter=()=>{$('dayInfo').textContent=dayInfo(i)}
+  cell.onclick=()=>pick(i,true)
+  cell.onkeydown=e=>{
+   const shift={ArrowLeft:-7,ArrowRight:7,ArrowUp:-1,ArrowDown:1}[e.key]
+   if(shift){e.preventDefault();pick(Math.max(0,Math.min(364,i+shift)),true)}
+  }
+  place(cell,col,2+(i+3)%7)
+ })
+ year.onmouseleave=()=>{$('dayInfo').textContent=dayInfo(chosenDay)}
+ pick(chosenDay,false)
+ $('yearNote').textContent=(yearData.includes(null)?'Outline: before first record. ':'')+(calendarMetric&&yearData.some(r=>r&&r[2])?'Stripes: partial counts. ':'')+'Highest intensity: over '+fmt(cuts[2])+(calendarMetric?' words':' dictations')+' per active day.'
+ document.querySelectorAll('[data-year]').forEach(el=>{
+  el.setAttribute('aria-pressed',+el.dataset.year===calendarMetric)
+  el.onclick=()=>{calendarMetric=+el.dataset.year;plotYear()}
+ })
+}
+function home(){
+ const {now:n,prev:p,tiers,period}=sample
+ const short=tiers[0][0]+tiers[1][0],long=tiers[2][1]+tiers[3][1]
+ const table=tiers.map(([c,w,d],i)=>'<tr><td>'+['≤ 5 s','5–15 s','15–30 s','Over 30 s'][i]+'</td><td>'+fmt(c)+'</td><td>'+fmt(w)+'</td><td>'+Math.round(w*60/d)+' wpm</td><td>'+Math.round(w/c)+'</td></tr>').join('')
+ const change=Math.round((n.words/p.words-1)*100)
+ return '<main class="report"><div class="row"><small>'+period+'　 ·　 '+n.days+' / 30 active days</small><small>'+fmt(n.count)+' dictations ('+trend(n.count,p.count)+')　 /　 '+sample.meetings+' meetings</small><button class="soft" id="shareCard">Share PNG ↗</button></div><div class="kpis"><div>Words dictated<strong>'+fmt(n.words)+'</strong><small><em>'+(change>0?'+':'')+change+'%</em> vs. previous 30 days</small></div><div>Dictation pace<strong>'+Math.round(n.pace)+' wpm</strong><small>Previously '+Math.round(p.pace)+' wpm</small></div><div><span id="savingLabel"></span><strong id="saving"></strong><small id="basis"></small></div></div>'+yearChart()+recap()+'<section><div class="row"><h2>When you dictate</h2><div class="switch"><button data-metric="0">Dictations</button><button data-metric="1">Words</button></div></div><div id="hours"></div><div class="row"><b id="hourText"></b><small id="share"></small></div><p class="note" id="pattern"></p><div class="sub">Active days: '+p.days+' → '+n.days+'　 ·　 Words per active day: '+fmt(Math.round(p.words/p.days))+' → '+fmt(Math.round(n.words/n.days))+'</div></section><section><h2>Short phrases or longer thoughts?</h2><p class="note"><em>'+percent(short/n.count)+'</em> of dictations last up to 15 seconds. Longer ones account for <em>'+percent(long/n.words)+'</em> of words.</p><table><tr><th>Duration</th><th>Dictations</th><th>Words</th><th>Pace</th><th>Words / take</th></tr>'+table+'</table></section><section><h2>How much time does dictation save?</h2><div class="calc" id="equation"></div><label>Typing speed <input type="range" min="1" max="250" value="'+typing+'" id="typing"><b id="rate"></b></label> <button class="soft" id="calibrate">Test typing speed</button><div class="railbar"><i id="speaking"></i><i id="waiting"></i></div><div class="sub">Break-even: '+Math.round(n.words*60/(n.duration+n.delay))+' wpm. Editing time is unknown.</div></section><section><h2>How long until the insertion attempt?</h2><div class="breakdown"><div>Mean release to attempt<b>'+Math.round(n.delay*1000/n.count)+' ms</b><small>Median · '+n.latency+' ms</small></div><div>90% of attempts within<b>'+n.p90+' ms</b><small>Previously '+p.p90+' ms</small></div><div>Mean recording<b>'+(n.duration/n.count).toFixed(1)+' s</b><small>Median · '+n.median+' s / '+n.size+' words</small></div><div>Meeting audio<b>'+sample.meetingTime+'</b><small>Excluded from dictation metrics</small></div></div></section><small>All time　 ·　 '+fmt(sample.lifetime)+' dictations　 ·　 '+fmt(sample.allWords)+' counted words　 ·　 '+sample.missing+' recordings without word counts</small></main>'
+}
+function estimate(){
+ const n=sample.now,manual=n.words*60/typing,actual=n.duration+n.delay,delta=manual-actual
+ $('savingLabel').textContent=delta<0?'Est. extra time':'Est. time saved'
+ $('saving').textContent=timeText(delta)
+ $('basis').textContent='At '+typing+' typed wpm'
+ $('rate').textContent=typing+' wpm'
+ $('equation').textContent=timeText(manual)+' typing − '+timeText(n.duration)+' recording − '+timeText(n.delay)+' processing ≈ '+(delta<0?'−':'')+timeText(delta)
+ $('speaking').style.width=percent(n.duration/Math.max(manual,actual))
+ $('waiting').style.width=percent(n.delay/Math.max(manual,actual))
+}
+function plotHours(){
+ const values=sample.hours.map(a=>a[metric]),peak=Math.max(...values),index=values.indexOf(peak)
+ const total=values.reduce((a,b)=>a+b),stamp=h=>String(h).padStart(2,'0')+':00'
+ if(hour<0)hour=index
+ const unit=['dictations','words'][metric]
+ $('hours').innerHTML=values.map((v,i)=>'<button data-hour="'+i+'" title="'+stamp(i)+' · '+fmt(v)+' '+unit+'" aria-pressed="'+(i===hour)+'"><i style="height:'+(v?Math.max(3,80*v/peak):1)+'px"></i>'+String(i).padStart(2,'0')+'</button>').join('')
+ $('hourText').textContent=stamp(hour)+'–'+stamp(hour+1)+'　 '+fmt(values[hour])+' '+unit
+ $('share').textContent=percent(values[hour]/total)+' of total · MSK'
+ const block=values.map((_,i)=>values.slice(i,i+4).reduce((a,b)=>a+b)),best=block.indexOf(Math.max(...block))
+ $('pattern').textContent=percent(block[best]/total)+' of your '+unit+' fall between '+stamp(best)+' and '+stamp(best+4)+'. Peak hour starts at '+stamp(index)+'.'
+ document.querySelectorAll('[data-metric]').forEach(el=>{el.setAttribute('aria-pressed',+el.dataset.metric===metric);el.onclick=()=>{metric=+el.dataset.metric;hour=-1;plotHours()}})
+ document.querySelectorAll('[data-hour]').forEach(el=>el.onclick=()=>{hour=+el.dataset.hour;plotHours();$('hours').children[hour].focus({preventScroll:true})})
+}
+const groups=[
+ ['General',['Open VoicePen at login',true],['Theme',['System','Light','Dark']]],
+ ['Microphone',['Input',['System default','Built-in microphone']],['Noise suppression',true]],
+ ['Dictation',['Push-to-talk',['Right Option','Left Option','Option']],['Boost microphone during dictation',false]],
+ ['Meetings',['Voice leveling',true],['System audio',['All apps','Selected apps']],['Transcript timecodes',true],['Speaker labels',false]],
+ ['Storage',['Save dictation recordings',false],['Save meeting recordings',true],['Audio storage','3.2 GB of 10 GB'],['Recordings folder','Open in Finder ↗']],
+ ['Permissions',['Microphone','Allowed'],['System audio','Allowed'],['Text insertion','Allowed']],
+ ['Advanced',['Open config','~/.voicepen/config.toml ↗'],['Configuration status','Loaded　 ·　 Reload'],['About','VoicePen']]]
+const choices=new Map()
+function settings(){
+ return '<main class="settings"><div class="prefs">'+groups.map(([group,...rows],i)=>'<div class="group" id="group'+i+'"><h2>'+group+'</h2>'+rows.map(([label,defaultValue])=>{
+ const value=choices.get(label)??defaultValue
+ const control=Array.isArray(defaultValue)?'<select>'+defaultValue.map(t=>'<option '+(value===t?'selected':'')+'>'+t+'</option>').join('')+'</select>':typeof value==='boolean'?'<input type="checkbox" role="switch" '+(value?'checked':'')+'>':'<small>'+value+'</small>'
+ return '<label class="line"><span>'+label+'</span>'+control+'</label>'
+ }).join('')+'</div>').join('')+'</div></main>'
+}
+const durations=['28 min','16 min','42 min','32 min']
+function rows(){
+ let previous=''
+ return texts.map((t,i)=>{
+  if(!t.toLowerCase().includes(query.toLowerCase().trim()))return ''
+  if(view===2&&removed.has(i))return ''
+  const day=i<2?'Today':'Yesterday',label=previous===day?'':'<div class="date">'+day+'</div>'
+  previous=day
+  return label+'<div class="take"><button title="'+stampFor(i)+'" data-entry="'+i+'" class="cell '+(entry===i?'selected':'')+'"><small class="row">'+times[i]+'<span>'+(view===1?durations[i]:'0:04')+'</span></small><div>'+t+'</div></button>'+(view===2?takeActions(i):'')+'</div>'
+ }).join('')||emptyArt(query?2:0,query?'No matches':'No dictations yet')
+}
+function historyPane(){
+ const meeting=view===1
+ const list='<div class="list"><input id="find" type="search" placeholder="Search '+(meeting?'meetings':'dictations')+'    ⌘F" aria-label="Search"><div id="rows">'+rows()+'</div></div>'
+ if(entry<0)return '<div class="work">'+list+'<div class="reader"><div class="top">'+recordControl()+'</div><article>'+emptyArt(query?2:0,query?'No results for this search':'Your dictations will appear here')+'</article></div></div>'
+ const heading=(entry<2?'Today':'Yesterday')+' at '+times[entry]
+ const lines=[texts[entry],'We can check the smaller window together before the next review.','Great. Let’s start with the transcript and leave settings for the end.','I’ll bring both versions so we can compare them side by side.']
+ const copy=meeting?lines.map((l,i)=>'<div class="turn"><small>'+['00:00','00:08','00:15','00:24'][i]+'</small><div><b>Speaker '+(i%2+1)+'</b>'+l+'</div></div>').join(''):'<p>'+texts[entry]+'</p>'
+ const facts=meeting?[['Duration',durations[entry]],['Model','Whisper'],['Microphone','Captured'],['System audio','Captured'],['Processing','42 s']]:[['Duration','4.0 s'],['Model','Whisper'],['Release to insertion attempt','462 ms']]
+ const metrics=items=>items.map(([name,value])=>'<div class="line"><span>'+name+'</span><code>'+value+'</code></div>').join('')
+ const timings=meeting?'':'<details><summary>Timings</summary>'+metrics([['Finalization','12 ms'],['Model ready','4 ms'],['Preprocessing','26 ms'],['Transcription','388 ms'],['Normalization','9 ms'],['Insertion','23 ms']])+'</details>'
+ {
+  const title=meeting?'Meetings':'Dictations'
+  const toolbar='<div class="top"><button id="library" class="tag">☰　'+title+'</button><button id="details" class="tag">Details</button>'+recordControl()+'</div>'
+  const page='<article><h2 title="'+stampFor(entry)+'">'+heading+'</h2><div class="meta">'+(meeting?durations[entry]+'　·　2 speakers':'4 sec　·　Dictation')+'</div><div id="bodyText">'+copy+'</div>'+(meeting?'':'<button class="soft" id="addSelection" disabled>Add to Dictionary</button> <small>Select text to add a rule</small>')+'</article>'
+  const findBar='<div class="findBar"><input id="within" type="search" aria-label="Find in transcript" placeholder="Find in transcript"><small id="matches"></small><button id="nextMatch" aria-label="Next match">↓</button></div>'
+  const chips='<div class="chips"><button data-tab="info" aria-pressed="'+!processing+'">Overview</button><button data-tab="process" aria-pressed="'+processing+'">Processing</button></div>'
+  const headingPanel='<button id="closeInfo" aria-label="Close details">×</button><div class="identity">'+mark()+'</div><strong>'+heading+'</strong><small>'+(meeting?'Meeting':'Dictation')+' · '+(meeting?durations[entry]:'4 sec')+'</small>'
+  const info=processing?metrics(facts.filter(([label])=>!['Duration','Microphone','System audio'].includes(label)))+timings:metrics(meeting?facts.slice(2,4):[facts[0]])+'<div class="line">'+(meeting?'Reveal in Finder':'<button class="soft" id="reinsert">Insert Again</button>')+'</div>'
+  return '<div class="work">'+(library?list:'')+'<div class="reader">'+toolbar+page+findBar+'</div>'+(details?'<div class="inspector">'+headingPanel+chips+info+'</div>':'')+'</div>'
+ }
+}
+function recordControl(){
+ return recording?'<div class="reserve"></div>':'<button id="rec" title="Record meeting (⌘R)">● Record meeting <kbd>⌘R</kbd></button>'
+}
+function showBeacon(){
+ $('screen').className='skin a'+(light?' light':'')+(external?' elsewhere':'')+(recording?' capturing':'')
+ $('native').setAttribute('aria-pressed',!external)
+ $('external').setAttribute('aria-pressed',external)
+ $('quiet').disabled=!recording
+ $('quiet').setAttribute('aria-pressed',quiet)
+ $('desktop').hidden=!external
+ $('app').hidden=external
+ const box=$('beacon')
+ if(!recording){box.replaceChildren();return}
+ const open=expanded||quiet
+ box.innerHTML='<button id="timer" aria-label="Meeting recording" aria-expanded="'+open+'"><i class="pulse"></i><time id="elapsed">'+elapsed()+'</time></button>'+(open?'<div class="recPanel"><strong>'+(quiet?'No system audio for 15 minutes':'Meeting recording')+'</strong><div class="sources">'+(quiet?'Microphone active · System audio quiet':'Microphone + system audio')+'</div><div class="row"><button id="keep">'+(quiet?'Keep recording':'Close')+'</button><button id="stop">■　Stop</button></div></div>':'')
+ $('timer').onclick=()=>{if(!quiet){expanded=!expanded;showBeacon();$('timer').focus({preventScroll:true})}}
+ if(open){
+  $('keep').onclick=()=>{expanded=quiet=false;showBeacon();$('timer').focus({preventScroll:true})}
+  $('stop').onclick=()=>{recording=expanded=quiet=false;render()}
+ }
+}
+function surface(outside){external=outside;expanded=false;showBeacon()}
+$('native').onclick=()=>surface(false)
+$('external').onclick=()=>surface(true)
+$('quiet').onclick=()=>{if(Date.now()-started<900000)started=Date.now()-900000;quiet=true;showBeacon()}
+$('restart').onclick=()=>{started=Date.now()-1920000;recording=true;expanded=quiet=false;render()}
+document.addEventListener('keydown',e=>{if(!document.querySelector('dialog[open]')&&e.key==='Escape'&&expanded&&!quiet){expanded=false;showBeacon();$('timer').focus()}})
+function selectView(i){
+ external=false;expanded=false
+ library=i===2;processing=false
+ view=i;query='';entry=firstMatch();details=false;render();if(i===3)$('prefSearch').focus({preventScroll:true})
+}
+function render(){
+ const app=$('app')
+ const key=[view,entry].join('-')
+ const keep=app.dataset.key===key
+ const saved=keep&&$('within')?{value:$('within').value,index:Number($('matches').textContent.split('/')[0])||1,scroll:app.querySelector('article').scrollTop}:null
+ app.dataset.key=key
+ draw()
+ app.className='skin a'+(light?' light':'')
+ for(const [id,index] of [['views',view]])Array.from($(id).children).forEach((el,i)=>el.setAttribute('aria-pressed',i===index))
+ $('theme').textContent=light?'◐  Темная тема':'◑  Светлая тема'
+ $('caption').textContent=view===0?'Прокрути статистику до теста скорости набора и недельной сводки. Share PNG открывает превью перед скачиванием.':view===3?'Введи mic или storage в поиске настроек.':view===4?'Попробуй ввести voice pen дважды и примени правила.':view===5?'Выбери модель, чтобы имитировать ее загрузку.':captionText
+ const titles=['Activity','Meetings','Dictations','Settings','Dictionary','Models']
+ const shortcuts=['⌘1','⌘2','⌘3','⌘,','','']
+ const nav=[1,2,0,4,5,3].map(i=>'<button data-view="'+i+'" aria-label="'+titles[i]+'" title="'+titles[i]+' '+shortcuts[i]+'" class="'+(i===view?'selected':'')+'">'+icon([0,1,2,5,3,4][i])+'</button>').join('')
+ const top='<div class="top"><strong>'+titles[view]+'</strong>'+recordControl()+'</div>'
+ const prefs=view===3?settings():''
+ const extra=view===4?dictionaryView():view===5?modelsView():''
+ const reader=(view===1||view===2)
+ app.innerHTML='<aside>'+lights+'<button class="brand" id="about" title="About VoicePen"><img src="mascots/pixel.png" width="36" height="36" alt="Листик"></button>'+nav+'</aside><div class="workspace">'+(reader?'':top)+(view===0?home():view===3?prefs:view>3?extra:historyPane())+'</div>'
+ setupDemo()
+ if(view===0){
+  plotYear()
+  plotHours()
+  estimate()
+  $('typing').oninput=e=>{typing=+e.target.value;estimate()}
+ }
+ if(view===3){
+  const shortcuts=document.createElement('div')
+  shortcuts.className='shortcuts'
+  groups.forEach(([name],i)=>{
+   const link=document.createElement('button')
+   link.textContent=name
+   link.onclick=()=>{const form=app.querySelector('.settings');form.scrollTop=$('group'+i).offsetTop-12}
+   shortcuts.append(link)
+  })
+  app.querySelector('.settings').before(shortcuts);wireSettings(shortcuts)
+  app.querySelector('.settings').onchange=e=>{const el=e.target;choices.set(el.closest('label').firstChild.textContent,el.type==='checkbox'?el.checked:el.value)}
+ }
+ app.querySelectorAll('[data-view]').forEach(el=>el.onclick=()=>selectView(+el.dataset.view))
+ if($('library'))$('library').onclick=()=>{library=!library;if(library)details=false;render();$('find')?.focus()}
+ if($('closeInfo'))$('closeInfo').onclick=()=>{details=false;render()}
+ app.querySelectorAll('[data-tab]').forEach(el=>el.onclick=()=>{
+  processing=el.dataset.tab==='process';render()
+ })
+ if($('within')){
+  const body=$('bodyText'),original=body.innerHTML
+  let index=0
+  function next(){
+   const hits=body.querySelectorAll('mark')
+   $('matches').textContent=hits.length?(index%hits.length+1)+' / '+hits.length:$('within').value?'0':''
+   if(!hits.length)return
+   const hit=hits[index++%hits.length]
+   hits.forEach(el=>el.classList.toggle('current',el===hit))
+   const page=body.closest('article')
+   page.scrollTop+=hit.getBoundingClientRect().top-page.getBoundingClientRect().top-105
+  }
+  $('within').oninput=()=>{
+   body.innerHTML=original;index=0
+   const term=$('within').value.trim().toLowerCase()
+   if(term){
+    const walk=document.createTreeWalker(body,NodeFilter.SHOW_TEXT),nodes=[]
+    while(walk.nextNode())nodes.push(walk.currentNode)
+    for(const node of nodes){
+     const raw=node.data,lower=raw.toLowerCase(),parts=[]
+     let start=0,at
+     while((at=lower.indexOf(term,start))!==-1){
+      const hit=document.createElement('mark')
+      hit.textContent=raw.slice(at,at+term.length)
+      parts.push(raw.slice(start,at),hit);start=at+term.length
+     }
+     if(parts.length)node.replaceWith(...parts,raw.slice(start))
+    }
+   }
+   next()
+  }
+  $('nextMatch').onclick=next
+  if(saved){
+   $('within').value=saved.value
+   if(saved.value){$('within').oninput();index=saved.index-1;next()}
+   body.closest('article').scrollTop=saved.scroll
+  }
+  $('within').onkeydown=e=>{if(e.key==='Enter')next()}
+ }
+ showBeacon()
+ if($('rec'))$('rec').onclick=()=>{recording=true;started=Date.now();render()}
+ if($('reinsert'))$('reinsert').onclick=()=>insert(texts[entry])
+ if($('details'))$('details').onclick=()=>{details=!details;if(details)library=false;render()}
+ if($('find')){
+  $('find').value=query
+  $('find').oninput=e=>{query=e.target.value
+   const first=firstMatch();$('rows').innerHTML=rows()
+   if(first!==entry){entry=first;details=false;render();$('find').focus();$('find').setSelectionRange(query.length,query.length)}}
+  $('rows').onclick=e=>{const el=e.target.closest('[data-entry]');if(el){entry=+el.dataset.entry;render()}}
+ }
+}
+const sentence='Давайте перенесем встречу на четверг, чтобы успеть проверить оба варианта и обсудить их вместе с командой.'
+const words=sentence.slice(0,-1).split(' ')
+const frames=['Давайте','Давайте перенесем','Давайте перенесем встречу','Давайте перенесем встречу на среду',...words.slice(4).map((_,i)=>words.slice(0,i+5).join(' '))]
+let timer,draft=frames[4]
+let night=false,clockTick,clockStart=performance.now(),closing
+function updateClock(){
+ const mark=$('compare').querySelector('.signalMark')
+ if(!mark)return
+ const seconds=Math.floor((performance.now()-clockStart)/1000)
+ const time=mark.querySelector('time')
+ if(seconds<30){time?.remove();return}
+ const label=time||mark.appendChild(document.createElement('time'))
+ label.textContent=[Math.floor(seconds/60),seconds%60].map(n=>String(n).padStart(2,'0')).join(':')
+}
+function signal(){
+ return '<div class="signalMark">'+[7,20,13,6].map((h,i)=>'<i style="--h:'+h+'px;--d:-'+i*.21+'s"></i>').join('')+'</div>'
+}
+function draw(){
+ if($('about'))$('about').innerHTML=petFace()
+ Array.from($('steps').children).forEach((el,i)=>el.setAttribute('aria-pressed',i===phase))
+ const card=$('compare')
+ if(!card.children.length)card.innerHTML='<div class="desktop"><div class="mail"><div class="row">'+lights+'New Message　<span></span></div><p>Привет!</p><span class="caret"></span></div><div class="hud"></div></div>'
+ card.className='skin a'
+ card.querySelector('.desktop').classList.toggle('night',night)
+ card.querySelector('.caret').textContent=phase===4?sentence:''
+ const hud=card.querySelector('.hud')
+ const listening=[1,2,5,6].includes(phase)
+ $('cancelDemo').disabled=!listening||!!closing
+ clearInterval(clockTick)
+ if(!listening){
+  hud.innerHTML=phase===3?'<span class="processing">◌　Transcribing　 ×</span>':''
+  return
+ }
+ if(!hud.querySelector('.signalMark'))hud.innerHTML=signal()
+ updateClock()
+ clockTick=setInterval(updateClock,250)
+ let label=hud.querySelector('span')
+ if(!draft){label?.remove();return}
+ if(!label)label=hud.appendChild(document.createElement('span'))
+ const tail=draft.split(' ')
+ label.textContent=draft
+ while(label.scrollHeight>label.clientHeight+1&&tail.length>1){
+  tail.shift()
+  label.textContent='… '+tail.join(' ')
+ }
+}
+$('paper').onclick=()=>{night=!night;$('paper').textContent=night?'Светлый фон':'Темный фон';draw()}
+$('cancelDemo').onclick=()=>{
+ clearTimeout(timer)
+ timer=null
+ $('cancelDemo').disabled=true
+ if(matchMedia('(prefers-reduced-motion: reduce)').matches){step(0);return}
+ closing=$('compare').querySelector('.hud').animate([
+  {transform:'translateX(-50%) scale(1)',opacity:1},
+  {transform:'translateX(-50%) scale(.12)',opacity:0}
+ ],{duration:180,easing:'ease-in',fill:'forwards'})
+ closing.onfinish=()=>step(0)
+}
+function step(n){
+ if(closing){closing.onfinish=null;closing.cancel();closing=null}
+ clockStart=performance.now()-(n===6?28000:0)
+ clearTimeout(timer)
+ timer=null
+ $('play').textContent='▶ Показать стриминг'
+ phase=n
+ draft=n===2||n===6?frames[4]:n===5?frames.at(-1):''
+ draw()
+}
+$('play').onclick=()=>{
+ if(timer){clearTimeout(timer);timer=null;$('play').textContent='↻ Повторить';return}
+ step(1)
+ $('play').textContent='Ⅱ Остановить показ'
+ let index=0
+ function advance(){
+  if(index===frames.length){step(3);timer=setTimeout(()=>step(4),840);return}
+  draft=frames[index++]
+  phase=index>6?5:2
+  draw()
+  timer=setTimeout(advance,index===4||index===frames.length?950:360)
+ }
+ timer=setTimeout(advance,620)
+}
+Array.from($('views').children).forEach((el,i)=>el.onclick=()=>selectView(i))
+Array.from($('steps').children).forEach((el,i)=>el.onclick=()=>step(i))
+$('theme').onclick=()=>{light=!light;render()}
+</script>
+<script src="redesign.js"></script></html>

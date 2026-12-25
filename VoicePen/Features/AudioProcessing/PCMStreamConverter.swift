@@ -37,7 +37,7 @@ nonisolated final class PCMStreamConverter: @unchecked Sendable {
 
     func convert(_ buffer: AVAudioPCMBuffer) throws -> AVAudioPCMBuffer {
         guard !isFinished else { throw PCMStreamConverterError.conversionFailed }
-        if buffer.format.matches(outputFormat), let copy = buffer.mutableCopy() {
+        if buffer.format.matches(outputFormat), let copy = buffer.copyPCMFrames() {
             inputFrameCount += UInt64(buffer.frameLength)
             outputFrameCount += UInt64(copy.frameLength)
             return copy
@@ -185,8 +185,8 @@ nonisolated final class PCMStreamConverter: @unchecked Sendable {
     }
 }
 
-private extension AVAudioPCMBuffer {
-    nonisolated func mutableCopy() -> AVAudioPCMBuffer? {
+extension AVAudioPCMBuffer {
+    nonisolated func copyPCMFrames() -> AVAudioPCMBuffer? {
         guard let copy = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameLength) else { return nil }
         copy.frameLength = frameLength
         let sourceBuffers = UnsafeMutableAudioBufferListPointer(mutableAudioBufferList)
@@ -197,6 +197,7 @@ private extension AVAudioPCMBuffer {
                 let destinationData = destinationBuffers[index].mData
             else { return nil }
             let byteCount = Int(sourceBuffers[index].mDataByteSize)
+            guard byteCount <= Int(destinationBuffers[index].mDataByteSize) else { return nil }
             memcpy(destinationData, sourceData, byteCount)
             destinationBuffers[index].mDataByteSize = sourceBuffers[index].mDataByteSize
         }

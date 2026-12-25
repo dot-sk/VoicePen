@@ -1,8 +1,146 @@
 import AppKit
 import Foundation
 
+struct MeetingQuietPrompt: Equatable {
+    enum Action { case keepRecording, stop }
+
+    let id: UUID
+    let reason: MeetingQuietReason
+    let elapsed: Int
+}
+
+struct MeetingCaptureSnapshot: Equatable {
+    let id: UUID
+    let elapsed: Int
+    let limitMinutes: Int
+    let microphone: MeetingSourceHealth
+    let systemAudio: MeetingSourceHealth
+    let prompt: MeetingQuietPrompt?
+
+    var actionID: UUID { prompt?.id ?? id }
+}
+
 @MainActor
 final class MeetingRecordingStore {
+    private(set) lazy var indicator = MeetingQuietPanelController()
+    var onIndicator: (MeetingCaptureSnapshot?) -> Void = { _ in }
+    private var captureID: UUID?
+    private var lastIndicator: MeetingCaptureSnapshot?
+
+    func enableIndicator() {
+        indicator.onAction = { [weak self] id, action in
+            self?.respondToIndicator(id: id, action: action)
+        }
+        onIndicator = { [weak self] in self?.indicator.show($0) }
+        indicator.show(lastIndicator)
+    }
+
+    @discardableResult
+    func respondToIndicator(id: UUID, action: MeetingQuietPrompt.Action) -> Task<Void, Never>? {
+        guard lastIndicator?.actionID == id else { return nil }
+        if quietPrompt != nil { return respond(to: id, action: action) }
+        return action == .stop ? stop() : nil
+    }
+
+    private func refreshIndicator() {
+        let snapshot = captureID.map {
+            MeetingCaptureSnapshot(
+                id: $0, elapsed: Int(max(0, state.elapsedTime)),
+                limitMinutes: Int((environment.maximumRecordingDuration / 60).rounded()),
+                microphone: state.sourceStatus.microphone, systemAudio: state.sourceStatus.systemAudio,
+                prompt: quietPrompt)
+        }
+        guard snapshot != lastIndicator else { return }
+        lastIndicator = snapshot
+        onIndicator(snapshot)
+    }
+
+    var onQuietPrompt: (MeetingQuietPrompt?) -> Void = { _ in }
+    private var quietPolicy = MeetingQuietPolicy()
+    private var suppressedUntil: TimeInterval?
+    private var lastObservation: TimeInterval?
+    private var finalWarningDue = false
+    private(set) var quietPrompt: MeetingQuietPrompt? {
+        didSet {
+            if quietPrompt != oldValue {
+                onQuietPrompt(quietPrompt)
+                refreshIndicator()
+            }
+        }
+    }
+
+    private func resetQuietReminder() {
+        captureID = nil
+        quietPolicy = MeetingQuietPolicy()
+        lastObservation = nil
+        suppressedUntil = nil
+        finalWarningDue = false
+        quietPrompt = nil
+        refreshIndicator()
+    }
+
+    func updateQuietPrompt(status: MeetingSourceStatus, elapsed: TimeInterval, now: TimeInterval) {
+        let warning = environment.maximumRecordingDuration - environment.recordingReminderLeadTime
+        if warning > 0, elapsed >= warning { finalWarningDue = true }
+        guard !finalWarningDue, !status.hasFailedSource, environment.getAppState() == .meetingRecording else {
+            quietPrompt = nil
+            return
+        }
+        // Uptime can pause during sleep while the capture deadline continues to advance.
+        if let lastObservation, elapsed - lastObservation > 2 || elapsed < lastObservation {
+            quietPolicy = MeetingQuietPolicy()
+        }
+        lastObservation = elapsed
+        guard let reason = quietPolicy.update(status: status, now: now), now >= (suppressedUntil ?? 0) else {
+            quietPrompt = nil
+            return
+        }
+        quietPrompt = MeetingQuietPrompt(id: quietPrompt?.id ?? UUID(), reason: reason, elapsed: Int(max(0, elapsed)))
+    }
+
+    @discardableResult
+    func respond(
+        to id: UUID, action: MeetingQuietPrompt.Action,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> Task<Void, Never>? {
+        guard quietPrompt?.id == id, environment.getAppState() == .meetingRecording else { return nil }
+        quietPrompt = nil
+        switch action {
+        case .keepRecording:
+            suppressedUntil = now + 30 * 60
+            return nil
+        case .stop:
+            return stop()
+        }
+    }
+
+    private(set) var waitingEntryID: UUID?
+    private(set) var retryEntryID: UUID?
+    var onPendingRecording: (MeetingHistoryEntry) -> Void = { _ in }
+
+    func invalidateContinuation() {
+        waitingEntryID = nil
+    }
+
+    func waitForDownload(entryID: UUID) {
+        waitingEntryID = entryID
+    }
+
+    func finishDownload(eligible: Bool) -> Task<Void, Never>? {
+        guard let id = waitingEntryID else { return nil }
+        waitingEntryID = nil
+        guard eligible, !state.isProcessing else { return nil }
+        do {
+            guard let entry = try environment.meetingHistoryStore?.loadEntry(id: id),
+                entry.recoveryAudio?.isAvailableForRetry() == true
+            else { return nil }
+            return retry(entry)
+        } catch {
+            environment.presentError(error)
+            return nil
+        }
+    }
+
     struct State {
         var elapsedTime: TimeInterval = 0
         var sourceStatus: MeetingSourceStatus = .idle
@@ -49,6 +187,7 @@ final class MeetingRecordingStore {
         let maximumRecordingDuration: TimeInterval
         let recordingReminderLeadTime: TimeInterval
         let processingTimeout: Duration
+        let waitForProcessingTimeout: @Sendable (Duration) async throws -> Void
         let runningApplicationBundleIdentifiersProvider: () -> Set<String>
         let canStartMeetingRecording: () -> Bool
         let getAppState: () -> AppState
@@ -71,6 +210,7 @@ final class MeetingRecordingStore {
             maximumRecordingDuration: TimeInterval,
             recordingReminderLeadTime: TimeInterval,
             processingTimeout: Duration,
+            waitForProcessingTimeout: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
             runningApplicationBundleIdentifiersProvider: @escaping () -> Set<String>,
             canStartMeetingRecording: @escaping () -> Bool = { true },
             getAppState: @escaping () -> AppState,
@@ -92,6 +232,7 @@ final class MeetingRecordingStore {
             self.maximumRecordingDuration = maximumRecordingDuration
             self.recordingReminderLeadTime = recordingReminderLeadTime
             self.processingTimeout = processingTimeout
+            self.waitForProcessingTimeout = waitForProcessingTimeout
             self.runningApplicationBundleIdentifiersProvider = runningApplicationBundleIdentifiersProvider
             self.canStartMeetingRecording = canStartMeetingRecording
             self.getAppState = getAppState
@@ -119,10 +260,10 @@ final class MeetingRecordingStore {
     }
 
     @discardableResult
-    func start() -> Task<Void, Never>? {
+    func start(stillAuthorized: @escaping @MainActor () -> Bool = { true }) -> Task<Void, Never>? {
         guard let meetingPipeline = environment.meetingPipeline else { return nil }
         guard environment.canStartMeetingRecording() else { return nil }
-        guard acknowledgeMeetingRecordingConsentIfNeeded() else { return nil }
+        guard acknowledgeMeetingRecordingConsentIfNeeded(), stillAuthorized() else { return nil }
 
         guard environment.permissions.microphonePermissionStatus == .authorized else {
             environment.setAppState(.missingMicrophonePermission)
@@ -133,7 +274,7 @@ final class MeetingRecordingStore {
         let preflightWarning = preflightSystemAudioSource()
         let timeout = environment.captureStartTimeout
         return Task { [weak self, meetingPipeline] in
-            guard let self else { return }
+            guard let self, stillAuthorized() else { return }
             do {
                 send(.startRequested(Date()))
                 environment.setErrorMessage(preflightWarning)
@@ -192,6 +333,29 @@ final class MeetingRecordingStore {
             do {
                 let entry = try await meetingPipeline.stopAndProcess()
                 send(.stopSucceeded(processingID, entry))
+            } catch let failure as PendingRecordingSaveError {
+                guard state.activeProcessingID == processingID else { return }
+                finishProcessing(id: processingID)
+                var problem = failure
+                while problem.canRetry {
+                    let response = environment.userPrompts.showAlert(
+                        messageText: "Meeting not saved", informativeText: problem.localizedDescription,
+                        style: .warning, buttons: ["Retry Save", "Later"], activateBeforeShowing: true)
+                    guard response == .alertFirstButtonReturn else { break }
+                    do {
+                        let entry = try meetingPipeline.savePendingRecording(
+                            problem.recording, entryID: problem.entryID, model: problem.model)
+                        environment.refreshBaseState()
+                        onPendingRecording(entry)
+                        return
+                    } catch let next as PendingRecordingSaveError {
+                        problem = next
+                    } catch {
+                        environment.presentError(error)
+                        return
+                    }
+                }
+                environment.presentError(problem)
             } catch MeetingPipelineNoSpeechError.noSpeechDetected {
                 send(.stopDiscardedNoSpeech(processingID))
             } catch {
@@ -208,6 +372,7 @@ final class MeetingRecordingStore {
             let meetingPipeline = environment.meetingPipeline
         else { return nil }
 
+        resetQuietReminder()
         return Task { [weak self, meetingPipeline] in
             guard let self else { return }
             do {
@@ -241,6 +406,8 @@ final class MeetingRecordingStore {
         else { return nil }
 
         let processingID = UUID()
+        retryEntryID = entry.id
+        updateElapsedTime(entry.duration)
         send(.retryRequested(processingID))
 
         let task = Task { [weak self, meetingPipeline] in
@@ -261,6 +428,7 @@ final class MeetingRecordingStore {
     }
 
     func deleteEntry(id: MeetingHistoryEntry.ID) {
+        if waitingEntryID == id { invalidateContinuation() }
         do {
             try environment.meetingHistoryStore?.delete(id: id)
         } catch {
@@ -271,17 +439,22 @@ final class MeetingRecordingStore {
     func send(_ action: Action) {
         switch action {
         case let .startRequested(startedAt):
+            resetQuietReminder()
             environment.setAppState(.meetingRecording)
             environment.setErrorMessage(nil)
             state.startedAt = startedAt
             updateElapsedTime(0)
 
         case .startSucceeded:
+            guard state.startedAt != nil, environment.getAppState() == .meetingRecording else { return }
+            captureID = UUID()
+            refreshIndicator()
             startStatusUpdates()
             startRecordingLimitMonitor()
             startRecordingReminderMonitor()
 
         case let .startFailed(error):
+            resetQuietReminder()
             handleStartError(error)
 
         case let .stopRequested(processingID):
@@ -296,6 +469,10 @@ final class MeetingRecordingStore {
             updateElapsedTime(entry.duration)
             environment.refreshBaseState()
             environment.setErrorMessage(nil)
+            if entry.recoveryAudio?.pendingModel != nil {
+                finishProcessing(id: processingID)
+                onPendingRecording(entry)
+            }
 
         case let .stopDiscardedNoSpeech(processingID):
             guard state.activeProcessingID == processingID else { return }
@@ -320,6 +497,7 @@ final class MeetingRecordingStore {
             environment.setErrorMessage(nil)
 
         case let .cancelFailed(error):
+            resetQuietReminder()
             environment.presentError(error)
 
         case let .retryRequested(processingID):
@@ -339,10 +517,12 @@ final class MeetingRecordingStore {
             environment.presentError(error)
 
         case let .statusTick(elapsedTime, sourceStatus):
+            updateSourceStatus(sourceStatus)
             if let elapsedTime {
                 updateElapsedTime(elapsedTime)
+                updateQuietPrompt(status: sourceStatus, elapsed: elapsedTime, now: ProcessInfo.processInfo.systemUptime)
             }
-            updateSourceStatus(sourceStatus)
+            refreshIndicator()
 
         case let .processingCancelRequested(processingID):
             guard state.activeProcessingID == processingID,
@@ -479,6 +659,8 @@ final class MeetingRecordingStore {
                 environment.getAppState() == .meetingRecording
             else { return }
 
+            finalWarningDue = true
+            quietPrompt = nil
             environment.recordingReminderPresenter.showMeetingRecordingStillRunningReminder()
         }
     }
@@ -491,6 +673,7 @@ final class MeetingRecordingStore {
     }
 
     private func stopStatusUpdates() {
+        resetQuietReminder()
         state.statusTask?.cancel()
         state.statusTask = nil
         stopRecordingLimitMonitor()
@@ -512,9 +695,11 @@ final class MeetingRecordingStore {
     private func startProcessingTimeoutMonitor(id: UUID) {
         state.processingTimeoutTask?.cancel()
         let timeout = environment.processingTimeout
+        let wait = environment.waitForProcessingTimeout
         state.processingTimeoutTask = Task { @MainActor [weak self] in
             do {
-                try await Task.sleep(for: timeout)
+                try await wait(timeout)
+                try Task.checkCancellation()
             } catch {
                 return
             }
@@ -529,6 +714,7 @@ final class MeetingRecordingStore {
         state.processingTimeoutTask?.cancel()
         state.processingTimeoutTask = nil
         state.processingTask = nil
+        retryEntryID = nil
         state.activeProcessingID = nil
         environment.setProcessingProgress(nil)
     }

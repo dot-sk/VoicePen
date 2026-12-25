@@ -1,5 +1,24 @@
 import Foundation
 
+struct PendingRecordingSaveError: LocalizedError {
+    let recording: MeetingRecordingResult
+    let entryID: UUID
+    let model: PendingMeetingModel
+    let cause: Error
+
+    var canRetry: Bool {
+        !recording.chunks.isEmpty
+            && recording.chunks.allSatisfy {
+                (try? AVFoundationMeetingAudioFileIO().readableDuration(for: $0)) != nil
+            }
+    }
+
+    var errorDescription: String? {
+        let availability = canRetry ? "Temporary audio is still available." : "Complete audio is unavailable."
+        return "Could not save meeting. \(cause.localizedDescription) \(availability)"
+    }
+}
+
 final class MeetingPipeline {
     static let maximumMeetingDuration: TimeInterval = VoicePenConfig.meetingMaximumRecordingDuration
     private static let asrProgressFractionWhenDiarizing = 0.85
@@ -16,6 +35,8 @@ final class MeetingPipeline {
     private let dictionaryStore: DictionaryStore?
     private let diarizer: MeetingDiarizationClient?
     private let historyStore: MeetingHistoryStore
+    private let streamCoordinator: MeetingStreamCoordinator?
+    private let missingModel: @MainActor () -> PendingMeetingModel?
     private let recoveryAudioStore: MeetingRecoveryAudioStore?
     private let savedAudioScheduler: SavedAudioArchiveScheduling
     private let languageProvider: () -> String
@@ -43,6 +64,8 @@ final class MeetingPipeline {
         dictionaryStore: DictionaryStore? = nil,
         diarizer: MeetingDiarizationClient? = nil,
         historyStore: MeetingHistoryStore,
+        streamCoordinator: MeetingStreamCoordinator? = nil,
+        missingModel: @escaping @MainActor () -> PendingMeetingModel? = { nil },
         recoveryAudioStore: MeetingRecoveryAudioStore? = nil,
         savedAudioScheduler: SavedAudioArchiveScheduling = NoOpSavedAudioArchiveScheduler(),
         languageProvider: @escaping () -> String = { VoicePenConfig.defaultLanguage },
@@ -67,6 +90,8 @@ final class MeetingPipeline {
         self.dictionaryStore = dictionaryStore
         self.diarizer = diarizer
         self.historyStore = historyStore
+        self.streamCoordinator = streamCoordinator
+        self.missingModel = missingModel
         self.recoveryAudioStore = recoveryAudioStore
         self.savedAudioScheduler = savedAudioScheduler
         self.languageProvider = languageProvider
@@ -94,32 +119,53 @@ final class MeetingPipeline {
     }
 
     func start() async throws {
-        try await recorder.start()
+        streamCoordinator?.start()
+        do {
+            try await recorder.start()
+        } catch {
+            streamCoordinator?.cancel()
+            throw error
+        }
     }
 
     func cancel() async throws {
+        streamCoordinator?.cancel()
         try await recorder.cancel()
     }
 
     func stopAndProcess() async throws -> MeetingHistoryEntry {
+        let stream = streamCoordinator?.take()
+        defer { stream?.cancel() }
         let recording = try await recorder.stop()
-        return try await process(recording)
+        return try await process(recording, stream: stream)
     }
 
     func process(
-        _ recording: MeetingRecordingResult
+        _ recording: MeetingRecordingResult, stream: MeetingCaptureStream? = nil
     ) async throws -> MeetingHistoryEntry {
+        defer { stream?.cancel() }
         processingCancellationState.clear()
         var cleanupURLs = recording.temporaryAudioURLs
         let meetingDiarizationBackend = await MainActor.run { meetingDiarizationBackendProvider() }
         let entryID = UUID()
         let archiveTask = archiveSavedMeetingAudio(recording, owner: .meetingHistory(entryID))
+        if let model = missingModel() {
+            stream?.cancel()
+            await archiveTask?.value
+            return try savePendingRecording(recording, entryID: entryID, model: model)
+        }
         do {
             let processingDuration = Self.processingDuration(for: recording)
-            let chunkingResult = try await chunker.master(
-                recording.transcriptionChunks ?? recording.chunks,
-                duration: processingDuration
-            )
+            let streamed = try await finalizedStream(stream, recording: recording)
+            let chunkingResult: MeetingAudioChunkingResult
+            if let streamed {
+                chunkingResult = streamed.master
+            } else {
+                chunkingResult = try await chunker.master(
+                    recording.transcriptionChunks ?? recording.chunks,
+                    duration: processingDuration
+                )
+            }
             cleanupURLs.append(contentsOf: chunkingResult.temporaryURLs)
             let meetingDiarizationEnabled = meetingDiarizationEnabledProvider()
             let entry = try await processRecording(
@@ -128,7 +174,9 @@ final class MeetingPipeline {
                 sourceSpans: chunkingResult.sourceSpans,
                 meetingDiarizationEnabled: meetingDiarizationEnabled,
                 meetingDiarizationBackend: meetingDiarizationBackend,
-                entryID: entryID
+                entryID: entryID,
+                streamed: streamed?.result,
+                confirmedSpeech: streamed?.confirmedSpeech ?? false
             )
             await archiveTask?.value
             try removeTemporaryAudioFiles(cleanupURLs)
@@ -162,12 +210,63 @@ final class MeetingPipeline {
         }
     }
 
+    private func finalizedStream(
+        _ stream: MeetingCaptureStream?, recording: MeetingRecordingResult
+    ) async throws -> (master: MeetingAudioChunkingResult, result: TranscriptionClientResult, confirmedSpeech: Bool)? {
+        guard let stream else { return nil }
+        defer { stream.cancel() }
+        guard stream.profile == streamCoordinator?.profile() else { return nil }
+        let result = try? await AsyncOperationTimeout.run(
+            timeout: .seconds(3), timeoutError: { TranscribeError.incompleteOutput },
+            operation: { await stream.finish(recording) })
+        try Task.checkCancellation()
+        guard let result, let summary = await stream.summary, stream.profile == streamCoordinator?.profile() else { return nil }
+        let master = MeetingAudioChunk(url: stream.masterURL, source: .microphone, startOffset: 0, duration: recording.duration)
+        guard let readable = try? audioFileIO.readableDuration(for: master),
+            abs(readable - recording.duration) <= 1 / 16_000.0
+        else { return nil }
+        let spans = (recording.transcriptionChunks ?? recording.chunks).map { chunk in
+            MeetingAudioSourceSpan(
+                chunkURL: master.url, source: chunk.source, sourceURL: chunk.url,
+                sourceStartOffset: chunk.startOffset, streamedEnergy: summary.energy[chunk.source],
+                startOffset: chunk.startOffset, duration: chunk.duration)
+        }
+        let timeline = MeetingAudioChunkingResult(chunks: [master], temporaryURLs: [master.url], sourceSpans: spans)
+        return (timeline, result, summary.confirmedSpeech)
+    }
+
+    func savePendingRecording(
+        _ recording: MeetingRecordingResult, entryID: UUID, model: PendingMeetingModel
+    ) throws -> MeetingHistoryEntry {
+        do {
+            guard let recoveryAudioStore else { throw MeetingRecordingError.recoveryAudioUnavailable }
+            var audio = try recoveryAudioStore.retain(recording: recording, entryID: entryID, createdAt: recording.endedAt)
+            audio.pendingModel = model
+            try recoveryAudioStore.validate(audio, now: nowProvider())
+            let entry = MeetingHistoryEntry(
+                id: entryID, createdAt: recording.endedAt, duration: recording.duration,
+                transcriptText: "", status: .failed, sourceFlags: recording.sourceFlags,
+                errorMessage: recording.errorMessage, timings: MeetingPipelineTimings(recording: recording.duration),
+                modelMetadata: nil, recoveryAudio: audio)
+            try historyStore.append(entry)
+            guard let stored = try historyStore.loadEntry(id: entryID), let retained = stored.recoveryAudio else {
+                throw MeetingRecordingError.recoveryAudioUnavailable
+            }
+            try recoveryAudioStore.validate(retained, now: nowProvider())
+            try? removeTemporaryAudioFiles(recording.temporaryAudioURLs)
+            return stored
+        } catch {
+            throw PendingRecordingSaveError(recording: recording, entryID: entryID, model: model, cause: error)
+        }
+    }
+
     func retryProcessing(_ entry: MeetingHistoryEntry) async throws -> MeetingHistoryEntry {
         processingCancellationState.clear()
-        guard let recoveryAudio = entry.recoveryAudio else {
+        guard var recoveryAudio = entry.recoveryAudio else {
             throw MeetingRecordingError.recoveryAudioUnavailable
         }
         try recoveryAudioStore?.validate(recoveryAudio, now: nowProvider())
+        recoveryAudio.pendingModel = nil
 
         let recording = MeetingRecordingResult(
             startedAt: entry.createdAt.addingTimeInterval(-recoveryAudio.duration),
@@ -246,14 +345,21 @@ final class MeetingPipeline {
         entryID: UUID = UUID(),
         existingTranscript: String = "",
         existingRecoveryAudio: MeetingRecoveryAudioManifest? = nil,
-        existingSpeakerCount: Int? = nil
+        existingSpeakerCount: Int? = nil,
+        streamed: TranscriptionClientResult? = nil,
+        confirmedSpeech: Bool = false
     ) async throws -> MeetingHistoryEntry {
         guard !chunks.isEmpty else {
             throw MeetingRecordingError.noCapturedAudio
         }
 
         var timings = MeetingPipelineTimings(recording: recording.duration)
-        let preparedTranscription = try await transcriber.prepareTranscription()
+        let preparedTranscription: PreparedTranscription
+        if let streamed {
+            preparedTranscription = PreparedTranscription(capabilities: .gigaAM) { _ in streamed }
+        } else {
+            preparedTranscription = try await transcriber.prepareTranscription()
+        }
         try Task.checkCancellation()
         let capabilities = preparedTranscription.capabilities
         let meetingDiarizationEnabled = meetingDiarizationEnabled && capabilities.timestamps
@@ -272,7 +378,7 @@ final class MeetingPipeline {
             glossaryPrompt = ""
             termNormalizer = TermNormalizer(entries: [])
         }
-        let meetingVoiceLevelingEnabled = meetingVoiceLevelingEnabledProvider()
+        let meetingVoiceLevelingEnabled = streamed == nil && meetingVoiceLevelingEnabledProvider()
         let meetingTranscriptTimecodesEnabled = meetingTranscriptTimecodesEnabledProvider() && capabilities.timestamps
         let orderedChunks = chunks.sorted(by: chunkOrder)
         let timelineDuration = Self.processingDuration(for: recording)
@@ -293,6 +399,7 @@ final class MeetingPipeline {
                 let processedChunk = try await processChunk(
                     chunk,
                     preparedTranscription: preparedTranscription,
+                    confirmedSpeech: confirmedSpeech,
                     language: language,
                     glossaryPrompt: glossaryPrompt,
                     voiceLevelingEnabled: meetingVoiceLevelingEnabled,
@@ -701,6 +808,7 @@ final class MeetingPipeline {
     private func processChunk(
         _ chunk: MeetingAudioChunk,
         preparedTranscription: PreparedTranscription,
+        confirmedSpeech: Bool,
         language: String,
         glossaryPrompt: String,
         voiceLevelingEnabled: Bool,
@@ -709,7 +817,8 @@ final class MeetingPipeline {
         sourceSpans: [MeetingAudioSourceSpan]
     ) async throws -> MeetingProcessedChunk {
         let preprocessed = try await measure {
-            try await audioPreprocessor.preprocess(audioURL: chunk.url)
+            if confirmedSpeech { return chunk.url }
+            return try await audioPreprocessor.preprocess(audioURL: chunk.url)
         }
 
         let shouldPreserveTimeline = timecodesEnabled || diarizationEnabled
@@ -1226,7 +1335,9 @@ private enum MeetingTranscriptSpeakerMerger {
             }
 
             let wordAssignments = segment.words.map { word in
-                let assignment = lookup.bestTurn(for: word.interval)
+                // Punctuation tokens can trail the spoken word well into the next turn.
+                let onset = (start: word.interval.start, end: min(word.interval.end, word.interval.start + 0.4))
+                let assignment = lookup.bestTurn(for: onset)
                 return (word: word, speakerTurn: assignment.turn)
             }
             let groups = groupedWords(wordAssignments)
@@ -1241,25 +1352,6 @@ private enum MeetingTranscriptSpeakerMerger {
                         text: segment.text,
                         interval: segment.interval,
                         speakerTurn: groups.first?.speakerTurn
-                    )
-                ]
-            }
-
-            let meaningfulGroups = groups.filter { group in
-                group.words.count >= 2 || group.duration >= 1.0
-            }
-            guard meaningfulGroups.count == groups.count else {
-                let majority = majorityTurn(wordAssignments)
-                logSegmentAssignment(
-                    segment: segment,
-                    speakerTurn: majority,
-                    source: "word-majority-after-weak-flip"
-                )
-                return [
-                    mergedSegment(
-                        text: segment.text,
-                        interval: segment.interval,
-                        speakerTurn: majority
                     )
                 ]
             }
@@ -1298,30 +1390,42 @@ private enum MeetingTranscriptSpeakerMerger {
     ) -> [WordGroup] {
         var groups: [WordGroup] = []
         for assignment in wordAssignments {
-            let speakerId = assignment.speakerTurn?.speakerId
-            if var last = groups.last, last.speakerTurn?.speakerId == speakerId {
-                last.words.append(assignment.word)
-                groups[groups.count - 1] = last
+            let word = assignment.word
+            var turn = assignment.speakerTurn
+            // A word can start just after the measured end of a phrase while
+            // its punctuation overlaps the next voice. Require continuity with
+            // both the preceding word and the actual turn, never a distant label.
+            if turn == nil, let last = groups.last, let preceding = last.speakerTurn,
+                last.words.count >= 2, word.interval.start - last.interval.end <= 0.1,
+                word.interval.start >= preceding.endOffset, word.interval.start - preceding.endOffset <= 0.1
+            {
+                turn = preceding
+            }
+            if let last = groups.last, last.speakerTurn?.speakerId == turn?.speakerId {
+                groups[groups.count - 1].words.append(word)
+                groups[groups.count - 1].speakerTurn = turn
             } else {
-                groups.append(WordGroup(words: [assignment.word], speakerTurn: assignment.speakerTurn))
+                groups.append(WordGroup(words: [word], speakerTurn: turn))
             }
         }
-        return groups
-    }
 
-    private static func majorityTurn(
-        _ wordAssignments: [(word: MeetingFormattedTranscriptWord, speakerTurn: SpeakerTurn?)]
-    ) -> SpeakerTurn? {
-        let weighted = Dictionary(grouping: wordAssignments, by: { $0.speakerTurn?.speakerId })
-            .mapValues { assignments in
-                assignments.reduce(0) { total, assignment in
-                    total + max(0, assignment.word.interval.end - assignment.word.interval.start)
-                }
+        // Only smooth a brief, isolated flip between matching groups. A weak
+        // transition must not change any unrelated speaker in the segment.
+        var resolved: [WordGroup] = []
+        for group in groups {
+            if resolved.count >= 2, let turn = group.speakerTurn, let middle = resolved.last,
+                middle.words.count == 1, middle.duration < 1,
+                let prior = resolved[resolved.count - 2].speakerTurn, prior.speakerId == turn.speakerId,
+                group.interval.start - resolved[resolved.count - 2].interval.end < 1
+            {
+                resolved.removeLast()
+                resolved[resolved.count - 1].words += middle.words + group.words
+                resolved[resolved.count - 1].speakerTurn = turn
+            } else {
+                resolved.append(group)
             }
-        guard let speakerId = weighted.max(by: { lhs, rhs in lhs.value < rhs.value })?.key else {
-            return nil
         }
-        return wordAssignments.first { $0.speakerTurn?.speakerId == speakerId }?.speakerTurn
+        return resolved
     }
 
     private static func mergedSegment(

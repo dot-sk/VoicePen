@@ -82,6 +82,12 @@ nonisolated final class LiveAudioRecordingClient: NSObject, AudioRecordingClient
         }
     }
 
+    func discardRecording() async {
+        await performOnWorker { [self] in
+            if let session { cancelSession(session) }
+        }
+    }
+
     func stopRecording() async throws -> RecordingResult? {
         try await performOnWorker { [self] in
             guard let session else { return nil }
@@ -103,6 +109,8 @@ nonisolated final class LiveAudioRecordingClient: NSObject, AudioRecordingClient
     }
 
     func currentLevel() -> Double? { recordingMeter.currentLevel() }
+
+    func currentWaveform() -> SIMD4<Double> { recordingMeter.waveform() }
 
     private func startRecordingOnWorker(stream: DictationStream?, requestedAt: UInt64) throws -> LiveAudioRecordingSession {
         guard session == nil else { throw RecordingError.alreadyRecording }
@@ -177,6 +185,7 @@ nonisolated private final class LiveAudioRecordingSession: @unchecked Sendable {
     let source: MicrophoneSourceSession
     let createdAt: UInt64
     private let capture: CoreAudioMicrophoneCapturing
+    private let inputDeviceName: String?
     private let audioFile: DictationAudioFile
     private let url: URL
     private let startedAt: Date
@@ -187,6 +196,7 @@ nonisolated private final class LiveAudioRecordingSession: @unchecked Sendable {
         now: @escaping @Sendable () -> TimeInterval, onFailure: @escaping @Sendable () -> Void
     ) throws {
         self.capture = capture
+        self.inputDeviceName = capture.inputDeviceName
         self.url = url
         self.fileManager = fileManager
         self.startedAt = Date()
@@ -215,7 +225,10 @@ nonisolated private final class LiveAudioRecordingSession: @unchecked Sendable {
                 String(
                     format: "Dictation finalization: duration=%.3fs, frames=%d, finalize=%.3fs", Double(source.writtenFrames) / 16_000, source.writtenFrames,
                     Double(DispatchTime.now().uptimeNanoseconds - stoppingAt) / 1e9))
-            return RecordingResult(url: url, startedAt: startedAt, endedAt: Date(), writtenFrameCount: source.writtenFrames, processedSamples: processed)
+            return RecordingResult(
+                url: url, startedAt: startedAt, endedAt: Date(), writtenFrameCount: source.writtenFrames,
+                processedSamples: processed, inputDeviceName: inputDeviceName
+            )
         } catch {
             source.cancel()
             audioFile.file = nil

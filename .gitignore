@@ -8,6 +8,7 @@ DerivedData/
 build/
 .githooks/
 .swiftlint-cache/
+*.profraw
 
 # Swift Package Manager
 .swiftpm/

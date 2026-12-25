@@ -16,9 +16,10 @@ enum MainAppMenu {
         let appMenu = NSMenu()
         appMenuItem.submenu = appMenu
 
-        appMenu.addItem(
+        target.addItem(
+            to: appMenu,
             withTitle: "About VoicePen",
-            action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+            action: #selector(MainAppMenuTarget.openAbout(_:)),
             keyEquivalent: ""
         )
         appMenu.addItem(.separator())
@@ -39,8 +40,8 @@ enum MainAppMenu {
 
         target.addItem(
             to: appMenu,
-            withTitle: "Open Config File",
-            action: #selector(MainAppMenuTarget.openConfigFile(_:)),
+            withTitle: "Settings…",
+            action: #selector(MainAppMenuTarget.openSettings(_:)),
             keyEquivalent: ","
         )
 
@@ -70,7 +71,15 @@ enum MainAppMenu {
 
         let editMenuItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
         mainMenu.addItem(editMenuItem)
-        editMenuItem.submenu = makeEditMenu()
+        let editMenu = makeEditMenu()
+        editMenuItem.submenu = editMenu
+
+        target.addItem(
+            to: editMenu,
+            withTitle: "Commands…",
+            action: #selector(MainAppMenuTarget.openPalette(_:)),
+            keyEquivalent: "k"
+        )
 
         let windowMenuItem = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")
         mainMenu.addItem(windowMenuItem)
@@ -145,8 +154,18 @@ private final class MainAppMenuTarget: NSObject {
         openMainWindow()
     }
 
-    @objc func openConfigFile(_ sender: Any?) {
-        controller?.openUserConfigFile()
+    @objc func openPalette(_ sender: Any?) {
+        openMainWindow()
+        NotificationCenter.default.post(name: .voicePenOpenCommands, object: controller)
+    }
+
+    @objc func openAbout(_ sender: Any?) {
+        ListikAboutView.show()
+    }
+
+    @objc func openSettings(_ sender: Any?) {
+        controller?.requestMainWindowNavigation(.settings)
+        openMainWindow()
     }
 
     @objc func checkForUpdates(_ sender: Any?) {

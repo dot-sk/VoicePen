@@ -101,8 +101,14 @@ nonisolated struct MeetingProcessingProgress: Equatable, Sendable {
     }
 }
 
+nonisolated struct PendingMeetingModel: Codable, Equatable, Sendable {
+    let id: String
+    let name: String
+}
+
 nonisolated struct MeetingRecoveryAudioManifest: Codable, Equatable, Sendable {
     var createdAt: Date
+    var pendingModel: PendingMeetingModel?
     var expiresAt: Date
     var duration: TimeInterval
     var sourceFlags: MeetingSourceFlags
@@ -125,6 +131,7 @@ nonisolated struct MeetingRecoveryAudioManifest: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
+        pendingModel = try container.decodeIfPresent(PendingMeetingModel.self, forKey: .pendingModel)
         expiresAt = try container.decode(Date.self, forKey: .expiresAt)
         duration = try container.decode(TimeInterval.self, forKey: .duration)
         sourceFlags = try container.decode(MeetingSourceFlags.self, forKey: .sourceFlags)
@@ -134,6 +141,7 @@ nonisolated struct MeetingRecoveryAudioManifest: Codable, Equatable, Sendable {
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(createdAt, forKey: .createdAt)
+        try container.encodeIfPresent(pendingModel, forKey: .pendingModel)
         try container.encode(expiresAt, forKey: .expiresAt)
         try container.encode(duration, forKey: .duration)
         try container.encode(sourceFlags, forKey: .sourceFlags)
@@ -142,6 +150,7 @@ nonisolated struct MeetingRecoveryAudioManifest: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case createdAt
+        case pendingModel
         case expiresAt
         case duration
         case sourceFlags
@@ -153,11 +162,22 @@ nonisolated struct MeetingRecoveryAudioManifest: Codable, Equatable, Sendable {
     }
 
     func hasAvailableAudio(fileManager: FileManager = .default) -> Bool {
-        !chunks.isEmpty && chunks.allSatisfy { fileManager.fileExists(atPath: $0.url.path) }
+        !chunks.isEmpty
+            && chunks.allSatisfy { chunk in
+                guard fileManager.isReadableFile(atPath: chunk.url.path),
+                    let size = try? chunk.url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                    size > 0
+                else { return false }
+                return pendingModel == nil || (try? AVFoundationMeetingAudioFileIO().readableDuration(for: chunk)) != nil
+            }
     }
 
     func isAvailableForRetry(at date: Date = Date(), fileManager: FileManager = .default) -> Bool {
-        !isExpired(at: date) && hasAvailableAudio(fileManager: fileManager)
+        guard !isExpired(at: date), hasAvailableAudio(fileManager: fileManager) else { return false }
+        return pendingModel != nil
+            || chunks.allSatisfy {
+                (try? AVFoundationMeetingAudioFileIO().readableDuration(for: $0)) != nil
+            }
     }
 
     func refreshingRetention(createdAt: Date, retentionDuration: TimeInterval) -> MeetingRecoveryAudioManifest {
@@ -219,7 +239,47 @@ nonisolated struct MeetingHistoryEntry: Codable, Identifiable, Equatable, Sendab
         self.archivedAudioURLs = archivedAudioURLs
     }
 
+    enum RecoveryState: Equatable {
+        case available(Date)
+        case expired
+        case unavailable
+    }
+
+    var recoveryState: RecoveryState? {
+        guard status == .failed, !isTextPayloadEvicted, transcriptText.trimmed.isEmpty else { return nil }
+        guard let audio = recoveryAudio else { return .unavailable }
+        if audio.isExpired(at: Date()) { return .expired }
+        return audio.isAvailableForRetry() ? .available(audio.expiresAt) : .unavailable
+    }
+
+    var displayStatus: String {
+        switch recoveryState {
+        case .available: "Transcript pending"
+        case .expired: "Recovery expired"
+        case .unavailable: "Recording unavailable"
+        case nil: status.title
+        }
+    }
+
+    var pendingNotice: String? {
+        switch recoveryState {
+        case let .available(deadline):
+            "Audio saved until \(deadline.formatted(date: .abbreviated, time: .shortened))."
+        case .expired: "The recording has expired."
+        case .unavailable:
+            if let message = errorMessage?.trimmed, !message.isEmpty, message.count <= Self.previewCharacterLimit,
+                !message.contains("/"), !message.contains(where: \.isNewline)
+            {
+                message
+            } else {
+                "The recording is unavailable for transcription."
+            }
+        case nil: nil
+        }
+    }
+
     var previewText: String {
+        if let pendingNotice { return pendingNotice }
         let trimmed = transcriptText.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty, isTextPayloadEvicted {
             return "Transcript removed from local cache"
@@ -273,6 +333,8 @@ nonisolated struct MeetingSourceStatus: Codable, Equatable, Sendable {
     var systemAudio: MeetingSourceHealth
     var microphoneLevel: Double?
     var systemAudioLevel: Double?
+    var microphoneSampleTime: TimeInterval?
+    var systemAudioSampleTime: TimeInterval?
 
     static let idle = MeetingSourceStatus(
         microphone: .unavailable,

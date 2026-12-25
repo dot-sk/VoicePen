@@ -4,20 +4,23 @@ import SwiftUI
 @MainActor
 final class BottomOverlayWindowController: NSObject, OverlayPresenter {
     private var anchor = RecordingDisplayAnchor()
-    private var panel: NSPanel?
+    private(set) var panel: NSPanel?
     private var hostingController: NSHostingController<VoicePenOverlayView>?
-    private let viewModel: OverlayViewModel
+    let viewModel: OverlayViewModel
+    private var followsActiveSpace = false
     private var fadingOut = false
     var onCancelTranscription: (() -> Void)? {
         get { viewModel.onCancelTranscription }
         set { viewModel.onCancelTranscription = newValue }
     }
 
-    init(recordingLevelProvider: @escaping @Sendable () -> Double? = { nil }) {
-        viewModel = OverlayViewModel(recordingLevelProvider: recordingLevelProvider)
+    init(recordingWaveformProvider: @escaping RecordingWaveformProvider = { .zero }) {
+        viewModel = OverlayViewModel(recordingWaveformProvider: recordingWaveformProvider)
         super.init()
         NotificationCenter.default.addObserver(
             self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(activeSpaceChanged), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
     }
 
     func show(_ state: OverlayState) {
@@ -29,12 +32,16 @@ final class BottomOverlayWindowController: NSObject, OverlayPresenter {
 
         ensurePanel(size: OverlayState.panelSize)
 
+        followsActiveSpace = state != .hidden
         fadingOut = false
         viewModel.apply(state)
         positionPanel()
         panel?.ignoresMouseEvents = !state.isInteractive
 
-        guard shouldAnimateIn else { return }
+        guard shouldAnimateIn else {
+            if panel?.isOnActiveSpace == false { activeSpaceChanged() }
+            return
+        }
 
         panel?.alphaValue = 0
         panel?.orderFrontRegardless()
@@ -48,7 +55,28 @@ final class BottomOverlayWindowController: NSObject, OverlayPresenter {
         viewModel.updatePreview(text)
     }
 
+    func endCaptureClock() {
+        viewModel.endCaptureClock()
+    }
+
+    func cancelFeedback() {
+        followsActiveSpace = false
+        anchor = RecordingDisplayAnchor()
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let token = viewModel.beginHide(cancelling: true, reduceMotion: reduce)
+        panel?.ignoresMouseEvents = true
+        if reduce {
+            if viewModel.completeHide(token) { panel?.orderOut(nil) }
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+            guard let self, self.viewModel.completeHide(token) else { return }
+            self.panel?.orderOut(nil)
+        }
+    }
+
     func hide(after delay: TimeInterval) {
+        followsActiveSpace = false
         anchor = RecordingDisplayAnchor()
         let token = viewModel.beginHide()
 
@@ -92,11 +120,18 @@ final class BottomOverlayWindowController: NSObject, OverlayPresenter {
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
         panel.level = .floating
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        panel.collectionBehavior = [.moveToActiveSpace, .canJoinAllApplications, .fullScreenAuxiliary, .stationary]
         panel.isReleasedWhenClosed = false
 
         self.panel = panel
         self.hostingController = hostingController
+    }
+
+    @objc private func activeSpaceChanged() {
+        guard followsActiveSpace, let panel else { return }
+        if !panel.isOnActiveSpace { panel.orderOut(nil) }
+        positionPanel()
+        panel.orderFrontRegardless()
     }
 
     @objc private func screensChanged() {

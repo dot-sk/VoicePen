@@ -14,7 +14,7 @@ VoicePen SHALL automatically show transient feedback from the current eligible G
 
 #### Scenario: The hypothesis evolves
 - **WHEN** a streaming recording receives partial text, corrections, repeated results or an empty replacement
-- **THEN** the overlay shows the latest readable ending without duplicate fragments, clears a withdrawn draft and retains microphone level feedback without a visible timer or accepting edits
+- **THEN** the overlay shows the latest readable ending without duplicate fragments, clears a withdrawn draft and retains microphone level feedback with elapsed time deferred until 30 seconds of capture and no editing
 - **AND** duration is measured from actual capture
 
 #### Scenario: Display falls behind

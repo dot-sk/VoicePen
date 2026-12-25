@@ -118,17 +118,17 @@ VoicePen SHALL provide audio controls for dictation boost, noise suppression, Me
 
 #### Scenario: Meeting mastering
 
-- **WHEN** this capability applies
+- **WHEN** VoicePen prepares the complete master for batch processing or retry
 - **THEN** Meeting mastering shall normalize microphone and system speech levels independently, preserve timeline offsets, reserve mix headroom, avoid hard clipping, and keep one gain across internal processing blocks.
 
 #### Scenario: Meeting voice leveling is enabled
 
-- **WHEN** Meeting voice leveling is enabled
+- **WHEN** Meeting voice leveling is enabled for batch processing or retry
 - **THEN** VoicePen shall process the complete Meeting master through system dynamics and peak limiting before local transcription.
 
 #### Scenario: Meeting voice leveling cannot be applied
 
-- **WHEN** Meeting voice leveling cannot be applied
+- **WHEN** Meeting voice leveling cannot be applied during batch processing or retry
 - **THEN** VoicePen shall continue transcription with the un-leveled master and log a diagnostic note rather than failing the meeting.
 
 #### Scenario: Shall not change or overwrite raw temporary audio or retained recovery audio when applying
@@ -268,3 +268,20 @@ VoicePen SHALL base dictation duration and minimum-length decisions on finalized
 #### Scenario: Release before microphone readiness
 - **WHEN** push-to-talk is released before the first microphone buffer
 - **THEN** the pending attempt stops safely without counting startup time, retaining a recording or transcribing later buffers
+
+### Requirement: Continuous meeting recognition levels
+
+For the incremental meeting path, VoicePen SHALL adapt each source independently using only available samples. Continuous processing replaces the complete-file gain analysis and offline effects for this path alone. The recording and batch or retry master SHALL remain unchanged.
+
+#### Scenario: Late peaks and packet boundaries
+- **WHEN** a later loud transient follows a quiet participant, or audio is delivered in different packet sizes
+- **THEN** the same prefix produces identical output, gain does not reset at packet boundaries, and peak protection preserves the sample count and timeline
+
+#### Scenario: Mixed participants and silence
+- **WHEN** microphone and remote voices have different levels, overlap, pause or change loudness
+- **THEN** both sources remain represented, silence stays silent and the mix remains bounded without hard clipping
+
+#### Scenario: Leveling disabled or invalid input
+- **WHEN** meeting voice leveling is disabled
+- **THEN** the optional dynamics stage is bypassed while source balancing and mix headroom remain
+- **AND** invalid samples or inconsistent coverage invalidate speculative recognition instead of damaging the saved recording

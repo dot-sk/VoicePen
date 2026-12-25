@@ -8,10 +8,16 @@ nonisolated protocol AudioRecordingClient: AnyObject, Sendable {
     func startRecording(stream: DictationStream?) async throws
     func startRecording() async throws
     func stopRecording() async throws -> RecordingResult?
+    func discardRecording() async
     func currentLevel() -> Double?
+    func currentWaveform() -> SIMD4<Double>
 }
 
 extension AudioRecordingClient {
+    func discardRecording() async {
+        _ = try? await stopRecording()
+    }
+
     func startRecording(stream: DictationStream?) async throws {
         stream?.cancel()
         try await startRecording()
@@ -23,6 +29,8 @@ extension AudioRecordingClient {
     func prepareForRecording() async {}
 
     func invalidatePreparedRecording() async {}
+
+    nonisolated func currentWaveform() -> SIMD4<Double> { .zero }
 
     func currentLevel() -> Double? {
         nil

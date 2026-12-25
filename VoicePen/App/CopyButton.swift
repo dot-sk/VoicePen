@@ -61,8 +61,18 @@ struct CopyButton: View {
         ZStack {
             feedbackLabel(title: title, systemImage: systemImage)
                 .opacity(isCopied ? 0 : 1)
-            feedbackLabel(title: copiedTitle, systemImage: "checkmark")
-                .opacity(isCopied ? 1 : 0)
+            Group {
+                if presentation == .iconOnly {
+                    pixelCheck
+                } else {
+                    Label {
+                        Text(copiedTitle)
+                    } icon: {
+                        pixelCheck
+                    }
+                }
+            }
+            .opacity(isCopied ? 1 : 0)
         }
         .accessibilityHidden(true)
     }
@@ -75,6 +85,15 @@ struct CopyButton: View {
         case .label, .prominentLabel:
             Label(title, systemImage: systemImage)
         }
+    }
+
+    private var pixelCheck: some View {
+        Canvas { context, _ in
+            for (x, y) in [(0, 3), (2, 5), (4, 7), (6, 5), (8, 3), (10, 1)] {
+                context.fill(Path(CGRect(x: x, y: y, width: 3, height: 3)), with: .foreground)
+            }
+        }
+        .frame(width: 13, height: 11)
     }
 
     private func showFeedback() {

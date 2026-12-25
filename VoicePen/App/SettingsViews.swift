@@ -1,3 +1,5 @@
+import AppKit
+import Combine
 import Foundation
 import KeyboardShortcuts
 import SwiftUI
@@ -14,64 +16,52 @@ struct AboutView: View {
     }
 
     var body: some View {
-        Form {
-            Section {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 14) {
-                        Image(systemName: "mic.fill")
-                            .font(.system(size: 30, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 58, height: 58)
-                            .background(
-                                LinearGradient(
-                                    colors: [theme.blue, theme.purple],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            )
+        Section {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 14) {
+                    Image(nsImage: NSApplication.shared.applicationIconImage)
+                        .resizable()
+                        .frame(width: 58, height: 58)
 
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("VoicePen")
-                                .font(.system(size: 26, weight: .semibold, design: .rounded))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("VoicePen")
+                            .font(.system(size: 26, weight: .semibold, design: .rounded))
 
-                            Text("Offline push-to-talk dictation for macOS")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    Divider()
-
-                    Text("Made by Sergey Khokhlachev.")
-                        .font(.system(size: 14, weight: .medium))
-
-                    Text("VoicePen works locally on your Mac, does not send your voice or text to cloud services, and has 0 analytics.")
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    Link(destination: linkedInURL) {
-                        Label("Sergey Khokhlachev on LinkedIn", systemImage: "link")
+                        Text("Offline push-to-talk dictation for macOS")
+                            .foregroundStyle(.secondary)
                     }
                 }
-                .padding(.vertical, 10)
-            } footer: {
-                Text("Model downloads happen only after confirmation. Transcription runs locally with installed models.")
-            }
 
-            Section {
-                LabeledContent("Status", value: controller.appState.menuTitle)
-                LabeledContent("Privacy", value: "Offline only, 0 analytics")
-                LabeledContent("Storage", value: historyStorageCaption)
-                LabeledContent("Database", value: controller.historyURL.path)
-            } header: {
-                Text("App")
-            } footer: {
-                Text("VoicePen records only while the push-to-talk shortcut is held. Audio and text stay on this Mac.")
+                Divider()
+
+                Text("Made by Sergey Khokhlachev.")
+                    .font(.system(size: 14, weight: .medium))
+
+                Text("VoicePen works locally on your Mac, does not send your voice or text to cloud services, and has 0 analytics.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Link(destination: linkedInURL) {
+                    Label("Sergey Khokhlachev on LinkedIn", systemImage: "link")
+                }
             }
+            .padding(.vertical, 10)
+        } footer: {
+            Text("Model downloads happen only after confirmation. Transcription runs locally with installed models.")
         }
-        .formStyle(.grouped)
-        .padding(18)
-        .voicePenThemedScreen(theme)
+
+        Section {
+            LabeledContent("Status", value: controller.appState.menuTitle)
+            LabeledContent("Privacy", value: "Offline only, 0 analytics")
+            LabeledContent("History storage", value: historyStorageCaption)
+            DisclosureGroup("History database") {
+                LabeledContent("Database", value: controller.historyURL.path)
+            }
+        } header: {
+            Text("App")
+        } footer: {
+            Text("Dictation and meeting recordings stay on this Mac.")
+        }
     }
 }
 
@@ -105,7 +95,9 @@ struct GeneralSettingsView: View {
             appState: controller.appState,
             pushToTalkHint: pushToTalkHint,
             statusAction: statusAction,
-            performStatusAction: openSection
+            performStatusAction: openSection,
+            settingsStore: controller.settingsStore,
+            meetingHistoryStore: controller.meetingHistoryStore
         )
     }
 }
@@ -253,7 +245,13 @@ struct ModesSettingsView: View {
 struct ConfigSettingsView: View {
     @ObservedObject var controller: AppController
     @ObservedObject var settingsStore: AppSettingsStore
+    @StateObject private var agentTools = AgentToolSetup()
     @Environment(\.voicePenTheme) private var theme
+    @Environment(\.settingsSearchRequest) private var request
+    @State private var query = ""
+    @FocusState private var searchFocused: Bool
+    @State private var usage: String?
+    @State private var agentSettingsError: String?
     @State private var isConfigReloaded = false
     @State private var configReloadFeedbackTask: Task<Void, Never>?
 
@@ -334,6 +332,115 @@ struct ConfigSettingsView: View {
         )
     }
 
+    private func agentAccessSettings(isFirstGroup: Bool) -> some View {
+        Section {
+            agentToolRow(
+                title: "VoicePen CLI", path: "~/.local/bin/voicepen", status: agentTools.cli,
+                action: "Install in PATH", identifier: "agent-install-cli"
+            ) {
+                agentTools.installCLI()
+            }
+            .task { await agentTools.refresh() }
+            agentToolRow(
+                title: "Shared agent skill", path: "~/.agents/skills/voicepen/SKILL.md", status: agentTools.skill,
+                action: "Install Skill", identifier: "agent-install-skill"
+            ) {
+                agentTools.installSkill()
+            }
+            Toggle("Allow local CLI and MCP access", isOn: agentBinding(\.agentAccessEnabled, controller.updateAgentAccessEnabled))
+            Toggle("Allow dictionary import requests", isOn: agentBinding(\.agentDictionaryWriteEnabled, controller.updateAgentDictionaryWriteEnabled))
+                .disabled(!settingsStore.agentAccessEnabled)
+            Toggle("Allow meeting recording requests", isOn: agentBinding(\.agentRecordingEnabled, controller.updateAgentRecordingEnabled))
+                .disabled(!settingsStore.agentAccessEnabled)
+            if let agentSettingsError {
+                Label(agentSettingsError, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(theme.orange)
+            }
+        } header: {
+            if isFirstGroup {
+                Text("Agent Access").id(SettingsPage.permissions)
+            } else {
+                Text("Agent Access")
+            }
+        } footer: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Run `voicepen --help` for commands or `voicepen mcp` to start the MCP server over stdio.")
+                    .textSelection(.enabled)
+                if let command = agentTools.pathCommand {
+                    HStack(spacing: 6) {
+                        Text("If your shell can’t find `voicepen`, run")
+                        Text(verbatim: command)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                        CopyButton(title: "Copy PATH Command") { controller.copyToClipboard(command) }
+                    }
+                }
+                Text(
+                    """
+                    With access on, any process under your Mac account can read transcripts and your dictionary, \
+                    follow meeting events and transcribe files. Agents may send data to other services. \
+                    VoicePen asks before each import or recording change.
+                    """)
+            }
+        }
+    }
+
+    private func agentToolRow(
+        title: String, path: String, status: AgentToolStatus?, action: String, identifier: String,
+        install: @escaping () -> Void
+    ) -> some View {
+        LabeledContent {
+            switch status {
+            case nil:
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Checking \(title)")
+            case .installed:
+                Label("Installed", systemImage: "checkmark.circle")
+                    .accessibilityLabel("\(title) installed")
+            case .notInstalled, .conflict, .failed:
+                Button(action, action: install)
+                    .accessibilityIdentifier(identifier)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(path)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                if status == .conflict || status == .failed {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .foregroundStyle(theme.orange)
+                            .accessibilityHidden(true)
+                        Text(
+                            status == .conflict
+                                ? "This path is already in use. Check the existing file or link before retrying."
+                                : "Can’t install here. Check folder permissions and try again."
+                        )
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .font(.caption)
+                }
+            }
+        }
+    }
+
+    private func agentBinding(_ key: KeyPath<AppSettingsStore, Bool>, _ update: @escaping (Bool) throws -> Void) -> Binding<Bool> {
+        Binding(
+            get: { settingsStore[keyPath: key] },
+            set: { value in
+                do {
+                    try update(value)
+                    agentSettingsError = nil
+                } catch {
+                    agentSettingsError = "Couldn’t save agent permissions. The previous setting still applies. Try again."
+                }
+            }
+        )
+    }
+
     private var openAtLogin: Binding<Bool> {
         Binding(
             get: { settingsStore.openAtLogin },
@@ -349,28 +456,130 @@ struct ConfigSettingsView: View {
     }
 
     var body: some View {
-        Form {
-            Section {
-                Toggle("Open VoicePen at login", isOn: openAtLogin)
-            } header: {
-                Text("Launch")
-            }
-
-            Section {
-                Picker("Theme", selection: appAppearanceMode) {
-                    ForEach(AppAppearanceMode.allCases) { mode in
-                        Text(mode.displayName)
-                            .tag(mode)
+        let pages = SettingsPage.matches(query)
+        ScrollViewReader { reader in
+            VStack(spacing: 10) {
+                HStack {
+                    TextField("Search settings", text: $query)
+                        .accessibilityLabel("Search settings")
+                        .accessibilityIdentifier("settings-search")
+                        .focused($searchFocused)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 540)
+                        .onExitCommand { query = "" }
+                }
+                .padding(.horizontal)
+                HStack(spacing: 14) {
+                    ForEach(pages, id: \.self) { page in
+                        Button(page.rawValue) {
+                            reader.scrollTo(page, anchor: .top)
+                        }
+                        .buttonStyle(.link)
                     }
                 }
-                .pickerStyle(.segmented)
-            } header: {
-                Text("Appearance")
+                .controlSize(.small)
+                if pages.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                } else {
+                    Form {
+                        if pages.contains(.general) { generalSettings }
+                        if pages.contains(.microphone) { microphoneSettings }
+                        if pages.contains(.dictation) { dictationSettings }
+                        if pages.contains(.meetings) { meetingsSettings }
+                        if pages.contains(.storage) { storageSettings }
+                        if pages.contains(.permissions) {
+                            let groups = SettingsPage.PermissionGroup.matches(query)
+                            if groups.contains(.system) { PermissionsSettingsSection(controller: controller) }
+                            if groups.contains(.agents) { agentAccessSettings(isFirstGroup: groups.first == .agents) }
+                        }
+                        if pages.contains(.advanced) { advancedSettings }
+                    }
+                    .formStyle(.grouped)
+                }
             }
+        }
+        .padding(.top, 14)
+        .voicePenThemedScreen(theme)
+        .onChange(of: request, initial: true) { _, value in
+            query = value?.page.rawValue ?? ""
+            searchFocused = true
+        }
+        .onChange(of: controller.mainWindowNavigationRequest) { _, value in
+            if value?.destination == .settings {
+                query = ""
+                searchFocused = true
+            }
+        }
+        .task {
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            searchFocused = true
+            controller.reloadUserConfig()
+        }
+        .onDisappear { configReloadFeedbackTask?.cancel() }
+    }
 
-            PermissionsSettingsSection(controller: controller)
+    private func matches(_ page: SettingsPage, _ terms: String) -> Bool {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty || page.rawValue.localizedStandardContains(term) || terms.localizedStandardContains(term)
+    }
 
-            Section {
+    @ViewBuilder
+    private var generalSettings: some View {
+        Section {
+            if matches(.general, "Launch Open VoicePen at login") {
+                Toggle("Open VoicePen at login", isOn: openAtLogin)
+            }
+            if matches(.general, "Appearance Theme System Light Dark") {
+                Picker("Theme", selection: appAppearanceMode) {
+                    ForEach(AppAppearanceMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+            if matches(.general, "About") {
+                Button("About VoicePen…") { ListikAboutView.show() }
+            }
+        } header: {
+            Text("General").id(SettingsPage.general)
+        }
+    }
+
+    @ViewBuilder
+    private var microphoneSettings: some View {
+        Section {
+            if matches(.microphone, "Audio Input") {
+                Picker("Microphone", selection: audioInputSelection) {
+                    ForEach(controller.audioInputDeviceOptions) { option in
+                        Text(option.title)
+                            .tag(option.selection)
+                            .disabled(!option.isAvailable)
+                    }
+                }
+                .pickerStyle(.menu)
+                .onAppear { controller.refreshAudioInputDevices() }
+            }
+            if matches(.microphone, "Audio Noise suppression RNNoise") {
+                Toggle(isOn: dictationDenoisingEnabled) {
+                    configSettingLabel(
+                        "Microphone noise suppression",
+                        help:
+                            "Reduce microphone noise during dictation and meetings with RNNoise. System audio and saved originals stay unchanged. Changes apply to the next recording or meeting retry."
+                    )
+                }
+            }
+        } header: {
+            Text("Microphone").id(SettingsPage.microphone)
+        } footer: {
+            Text("Dictation and meetings use this microphone. If it disconnects, reconnect it or choose another microphone.")
+        }
+    }
+
+    @ViewBuilder
+    private var dictationSettings: some View {
+        Section {
+            if matches(.dictation, "Push-to-talk hotkey Custom shortcut") {
                 Picker("Push-to-talk hotkey", selection: hotkeyPreference) {
                     ForEach(HotkeyPreference.allCases) { preference in
                         Text(preference.displayName)
@@ -395,29 +604,24 @@ struct ConfigSettingsView: View {
                         }
                     }
                 }
-
-            } header: {
-                Text("Shortcut")
             }
-
-            Section {
-                Picker("Microphone", selection: audioInputSelection) {
-                    ForEach(controller.audioInputDeviceOptions) { option in
-                        Text(option.title)
-                            .tag(option.selection)
-                            .disabled(!option.isAvailable)
-                    }
-                }
-                .pickerStyle(.menu)
+            if matches(.dictation, "Boost microphone level during dictation") {
                 Toggle("Boost microphone level during dictation", isOn: boostDictationInputGain)
-                Toggle(isOn: dictationDenoisingEnabled) {
-                    configSettingLabel(
-                        "Microphone noise suppression",
-                        help:
-                            "Reduce microphone noise during dictation and meetings with RNNoise. System audio and saved originals stay unchanged. Changes apply to the next recording or meeting retry."
-                    )
-                }
+            }
+        } header: {
+            Text("Dictation").id(SettingsPage.dictation)
+        } footer: {
+            Text("VoicePen can temporarily raise supported microphone input levels while recording.")
+        }
+    }
+
+    @ViewBuilder
+    private var meetingsSettings: some View {
+        Section {
+            if matches(.meetings, "Meeting voice leveling") {
                 Toggle("Meeting voice leveling", isOn: meetingVoiceLevelingEnabled)
+            }
+            if matches(.meetings, "System Audio Source Selected apps Add Apps") {
                 Picker("System Audio Source", selection: meetingSystemAudioSourceMode) {
                     ForEach(MeetingSystemAudioSourceMode.allCases) { mode in
                         Text(mode.title)
@@ -465,18 +669,46 @@ struct ConfigSettingsView: View {
                         }
                     }
                 }
-            } header: {
-                Text("Audio")
-            } footer: {
-                Text(
-                    "The selected microphone is used for Dictation and Meeting recording. If it is disconnected, VoicePen keeps the selection and asks you to reconnect it or choose another microphone. Dictation can temporarily raise supported input levels while recording. Meeting audio can use system dynamics and peak limiting before local transcription; if processing is unavailable, VoicePen continues with ordinary audio. Meeting system audio can capture all apps, only selected apps, or all apps except selected apps."
-                )
             }
+            if matches(.meetings, "Meeting transcript timecodes") {
+                Toggle(isOn: meetingTranscriptTimecodesEnabled) {
+                    configSettingLabel(
+                        "Meeting transcript timecodes",
+                        help: "Adds meeting-relative timecodes to the transcript."
+                    )
+                }
+                .disabled(!controller.recognitionCapabilities.timestamps)
+            }
+            if matches(.meetings, "Meeting diarization speaker labels") {
+                Toggle(isOn: meetingDiarizationEnabled) {
+                    configSettingLabel(
+                        "Meeting diarization",
+                        help: "Adds experimental offline speaker labels for Meeting Mode with a separate local diarization model."
+                    )
+                }
+                .disabled(!controller.recognitionCapabilities.timestamps)
+            }
+            if matches(.meetings, "Meeting transcript timecodes Meeting diarization speaker labels") && !controller.recognitionCapabilities.timestamps {
+                Text("The selected model produces plain text. Saved timecode and speaker preferences apply again with Whisper.")
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Meetings").id(SettingsPage.meetings)
+        } footer: {
+            Text("Voice leveling balances volume before transcription. If processing is unavailable, VoicePen uses the original levels.")
+        }
+    }
 
-            Section {
+    @ViewBuilder
+    private var storageSettings: some View {
+        Section {
+            if matches(.storage, "Save dictation recordings") {
                 Toggle("Save dictation recordings", isOn: saveDictationAudioEnabled)
+            }
+            if matches(.storage, "Save meeting recordings") {
                 Toggle("Save meeting recordings", isOn: saveMeetingAudioEnabled)
-
+            }
+            if matches(.storage, "Storage limit") {
                 LabeledContent {
                     HStack(spacing: 10) {
                         Slider(
@@ -492,103 +724,83 @@ struct ConfigSettingsView: View {
                 } label: {
                     Text("Storage limit")
                 }
-
+            }
+            if matches(.storage, "Space used") {
+                LabeledContent("Space used", value: usage ?? "Measuring…")
+            }
+            if matches(.storage, "Open Recordings Folder") {
                 Button {
                     controller.openSavedRecordingsFolder()
                 } label: {
                     Label("Open Recordings Folder", systemImage: "folder")
                 }
-            } header: {
-                Text("Saved recordings")
-            } footer: {
-                Text(
-                    "When enabled, VoicePen saves captured audio before software filters. Meeting recordings contain one mix of microphone and system audio. Saving audio does not change transcription or history behavior."
-                )
             }
-
-            Section {
-                Toggle(isOn: meetingTranscriptTimecodesEnabled) {
-                    configSettingLabel(
-                        "Meeting transcript timecodes",
-                        help: "Adds meeting-relative timecodes to the transcript."
-                    )
-                }
-                .disabled(!controller.recognitionCapabilities.timestamps)
-
-                Toggle(isOn: meetingDiarizationEnabled) {
-                    configSettingLabel(
-                        "Meeting diarization",
-                        help: "Adds experimental offline speaker labels for Meeting Mode with a separate local diarization model."
-                    )
-                }
-                .disabled(!controller.recognitionCapabilities.timestamps)
-                if !controller.recognitionCapabilities.timestamps {
-                    Text("The selected model produces plain text. Saved timecode and speaker preferences apply again with Whisper.")
-                        .foregroundStyle(.secondary)
-                }
-            } header: {
-                Text("Meeting features")
-            }
-
-            Section {
-                LabeledContent("Path", value: controller.userConfigURL.path)
-                LabeledContent(
-                    "Status",
-                    value: controller.userConfigLoadResult.diagnosticNotes.isEmpty ? "Loaded" : "Using last valid config"
-                )
-
-                HStack {
-                    Button {
-                        controller.reloadUserConfig()
-                        showConfigReloadedFeedback()
-                    } label: {
-                        ZStack {
-                            Label("Reload Config", systemImage: "arrow.clockwise")
-                                .opacity(isConfigReloaded ? 0 : 1)
-                            Label("Reloaded", systemImage: "checkmark")
-                                .opacity(isConfigReloaded ? 1 : 0)
-                        }
-                        .accessibilityHidden(true)
-                    }
-                    .foregroundStyle(isConfigReloaded ? theme.green : theme.textPrimary)
-                    .help(isConfigReloaded ? "Config reloaded" : "Reload Config")
-                    .accessibilityLabel(isConfigReloaded ? "Config reloaded" : "Reload Config")
-
-                    Button {
-                        controller.openUserConfigFile()
-                    } label: {
-                        Label("Open Config File", systemImage: "doc.text")
-                    }
-                }
-            } header: {
-                Text("Config file")
-            } footer: {
-                Text("Dictation reloads this TOML file automatically. Reload Config refreshes settings displays and environment values immediately.")
-            }
-
-            if !controller.userConfigLoadResult.diagnosticNotes.isEmpty {
-                Section {
-                    ForEach(controller.userConfigLoadResult.diagnosticNotes, id: \.self) { note in
-                        Text(note)
-                            .foregroundStyle(theme.orange)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                } header: {
-                    Text("Diagnostics")
-                }
-            }
+        } header: {
+            Text("Storage").id(SettingsPage.storage)
+        } footer: {
+            Text(
+                "When enabled, VoicePen saves captured audio before software filters. Meeting recordings contain one mix of microphone and system audio. Saving audio does not change transcription or history behavior."
+            )
         }
-        .formStyle(.grouped)
-        .padding(18)
-        .voicePenThemedScreen(theme)
-        .onAppear {
-            Task { @MainActor in
-                await Task.yield()
-                controller.reloadUserConfig()
-            }
+        .task {
+            usage = nil
+            let result = await controller.savedAudioUsage()
+            guard !Task.isCancelled else { return }
+            usage = result ?? "Unavailable"
         }
-        .onDisappear {
-            configReloadFeedbackTask?.cancel()
+    }
+
+    @ViewBuilder
+    private var advancedSettings: some View {
+        Section {
+            LabeledContent("Path", value: controller.userConfigURL.path)
+            LabeledContent(
+                "Status",
+                value: controller.userConfigLoadResult.diagnosticNotes.isEmpty ? "Loaded" : "Using last valid config"
+            )
+
+            HStack {
+                Button {
+                    controller.reloadUserConfig()
+                    showConfigReloadedFeedback()
+                } label: {
+                    ZStack {
+                        Label("Reload Config", systemImage: "arrow.clockwise")
+                            .opacity(isConfigReloaded ? 0 : 1)
+                        Label("Reloaded", systemImage: "checkmark")
+                            .opacity(isConfigReloaded ? 1 : 0)
+                    }
+                    .accessibilityHidden(true)
+                }
+                .foregroundStyle(isConfigReloaded ? theme.green : theme.textPrimary)
+                .help(isConfigReloaded ? "Config reloaded" : "Reload Config")
+                .accessibilityLabel(isConfigReloaded ? "Config reloaded" : "Reload Config")
+
+                Button {
+                    controller.openUserConfigFile()
+                } label: {
+                    Label("Open Config File", systemImage: "doc.text")
+                }
+            }
+        } header: {
+            Text("Advanced").id(SettingsPage.advanced)
+        } footer: {
+            Text("Dictation reloads this TOML file automatically. Reload Config refreshes settings displays and environment values immediately.")
+        }
+
+        if matches(.advanced, "About status history database privacy") {
+            AboutView(controller: controller, historyStore: controller.historyStore)
+        }
+        if !controller.userConfigLoadResult.diagnosticNotes.isEmpty {
+            Section {
+                ForEach(controller.userConfigLoadResult.diagnosticNotes, id: \.self) { note in
+                    Text(note)
+                        .foregroundStyle(theme.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } header: {
+                Text("Diagnostics")
+            }
         }
     }
 
@@ -626,8 +838,10 @@ private struct PermissionsSettingsSection: View {
             LabeledContent("Microphone", value: controller.microphonePermissionTitle)
             LabeledContent("System Audio", value: controller.systemAudioPermissionTitle)
             LabeledContent("Text insertion", value: controller.accessibilityPermissionTitle)
-            LabeledContent("Bundle ID", value: controller.runningBundleIdentifier)
-            LabeledContent("Running app", value: controller.runningAppPath)
+            DisclosureGroup("App details") {
+                LabeledContent("Bundle ID", value: controller.runningBundleIdentifier)
+                LabeledContent("Running app", value: controller.runningAppPath)
+            }
 
             HStack {
                 Button {
@@ -639,13 +853,13 @@ private struct PermissionsSettingsSection: View {
                 Button {
                     controller.requestSystemAudioRecordingPermission()
                 } label: {
-                    Label("Open System Audio Settings", systemImage: "waveform")
+                    Label("System Audio Settings", systemImage: "waveform")
                 }
 
                 Button {
                     controller.requestAccessibilityPermission()
                 } label: {
-                    Label("Open Accessibility Settings", systemImage: "hand.raised")
+                    Label("Accessibility Settings", systemImage: "hand.raised")
                 }
 
                 Button {
@@ -655,7 +869,7 @@ private struct PermissionsSettingsSection: View {
                 }
             }
         } header: {
-            Text("Permissions")
+            Text("Permissions").id(SettingsPage.permissions)
         } footer: {
             Text(
                 "Text insertion uses macOS Accessibility permission for Cmd-V. VoicePen works offline, has 0 analytics, and sends no voice data anywhere."
@@ -668,6 +882,7 @@ struct ModelSettingsView: View {
     @ObservedObject var controller: AppController
     @ObservedObject var settingsStore: AppSettingsStore
     @Environment(\.voicePenTheme) private var theme
+    @State var showsDetails = false
     @State private var showingDownloadConfirmation = false
     @State private var showingDeleteConfirmation = false
     @State private var showingDiarizationDownloadConfirmation = false
@@ -687,41 +902,19 @@ struct ModelSettingsView: View {
         )
     }
 
-    private var modelSelection: Binding<String> {
-        Binding(
-            get: { settingsStore.selectedModelId },
-            set: { controller.updateSelectedModelId($0) }
-        )
-    }
-
     var body: some View {
+        let installed = controller.isModelInstalled
         Form {
+            ModelMeasurementsView(
+                controller: controller, history: controller.historyStore,
+                selectedID: settingsStore.selectedModelId, selectedInstalled: installed
+            )
+
             Section {
-                Picker("Model", selection: modelSelection) {
-                    ForEach(controller.modelManifest.compatibleModels) { model in
-                        Text(model.displayName)
-                            .tag(model.id)
-                    }
-                }
-                .pickerStyle(.menu)
-
-                LabeledContent("Model ID", value: controller.selectedModel.id)
+                LabeledContent("Model", value: controller.selectedModel.displayName)
                 LabeledContent("Languages", value: controller.selectedModel.languageSupportLabel)
-                LabeledContent("Backend", value: controller.selectedModel.sourceKind)
-                LabeledContent("Version", value: controller.selectedModel.version)
                 LabeledContent("Size", value: controller.selectedModel.sizeLabel)
-                LabeledContent("Status", value: controller.isModelInstalled ? "Installed" : "Missing")
-                LabeledContent("Acceleration", value: controller.modelAccelerationStatus.accelerationSummary)
-                LabeledContent(controller.modelAccelerationStatus.model.displayName) {
-                    artifactStatusLabel(controller.modelAccelerationStatus.model)
-                }
-                ForEach(controller.modelAccelerationStatus.companionArtifacts) { artifact in
-                    LabeledContent(artifact.displayName) {
-                        artifactStatusLabel(artifact)
-                    }
-                }
-                LabeledContent("Install path", value: controller.userModelDirectory.path)
-
+                LabeledContent("Status", value: installed ? "Installed" : "Missing")
                 if controller.isDownloadingModel {
                     modelDownloadProgressView
                 }
@@ -739,7 +932,7 @@ struct ModelSettingsView: View {
                         } label: {
                             Label("Download Model", systemImage: "arrow.down.circle")
                         }
-                        .disabled(controller.isModelInstalled || controller.selectedModel.remoteFile == nil)
+                        .disabled(installed || controller.selectedModel.remoteFile == nil)
                     }
 
                     Button {
@@ -748,6 +941,33 @@ struct ModelSettingsView: View {
                         Label("Open Folder", systemImage: "folder")
                     }
 
+                    Button(role: .destructive) {
+                        showingDeleteConfirmation = true
+                    } label: {
+                        Label("Delete Files", systemImage: "trash")
+                    }
+                    .disabled(controller.isDownloadingModel || !controller.hasDownloadedModelFiles)
+                }
+
+                if case .error(let message) = controller.appState {
+                    Text(message).foregroundStyle(theme.orange)
+                }
+
+                DisclosureGroup("Technical details", isExpanded: $showsDetails) {
+                    LabeledContent("Model ID", value: controller.selectedModel.id)
+                    LabeledContent("Backend", value: controller.selectedModel.sourceKind)
+                    LabeledContent("Version", value: controller.selectedModel.version)
+                    LabeledContent("Acceleration", value: controller.modelAccelerationStatus.accelerationSummary)
+                    LabeledContent(controller.modelAccelerationStatus.model.displayName) {
+                        artifactStatusLabel(controller.modelAccelerationStatus.model)
+                    }
+                    ForEach(controller.modelAccelerationStatus.companionArtifacts) { artifact in
+                        LabeledContent(artifact.displayName) {
+                            artifactStatusLabel(artifact)
+                        }
+                    }
+                    LabeledContent("Install path", value: controller.userModelDirectory.path)
+
                     CopyButton(
                         title: "Copy Diagnostics",
                         systemImage: "stethoscope",
@@ -755,13 +975,6 @@ struct ModelSettingsView: View {
                     ) {
                         controller.copyModelDiagnostics()
                     }
-
-                    Button(role: .destructive) {
-                        showingDeleteConfirmation = true
-                    } label: {
-                        Label("Delete Files", systemImage: "trash")
-                    }
-                    .disabled(controller.isDownloadingModel || !controller.hasDownloadedModelFiles)
                 }
             }
 
@@ -952,5 +1165,270 @@ private struct HelpTipButton: View {
                 .padding(12)
                 .frame(width: 280, alignment: .leading)
         }
+    }
+}
+
+private struct ModelMeasurementsView: View {
+    @ObservedObject var controller: AppController
+    @ObservedObject var history: VoiceHistoryStore
+    let selectedID: String
+    let selectedInstalled: Bool
+    @State private var installedIDs: Set<String> = []
+    @State private var costs: [String: RecognitionCosts] = [:]
+
+    private struct InstallationSnapshot: Equatable {
+        let models: [ModelManifestModel]
+        let selectedID: String
+        let selectedInstalled: Bool
+        let downloading: Bool
+    }
+
+    var body: some View {
+        let models = controller.modelManifest.pickerModels
+        let snapshot = InstallationSnapshot(
+            models: models, selectedID: selectedID, selectedInstalled: selectedInstalled,
+            downloading: controller.isDownloadingModel
+        )
+        Section {
+            ForEach(models) { model in
+                row(model)
+            }
+        } header: {
+            Text("Local models")
+        } footer: {
+            Text("Measured per minute of dictation. Stream finalization covers only the work after capture. Older sessions without a processing mode are excluded.")
+        }
+        .onChange(of: snapshot, initial: true) { _, snapshot in
+            installedIDs = Set(
+                snapshot.models.filter { model in
+                    model.id == snapshot.selectedID ? snapshot.selectedInstalled : controller.isInstalledModel(model)
+                }.map(\.id))
+        }
+        .onReceive(history.$entries) { entries in
+            var result: [String: RecognitionCosts] = [:]
+            for (id, rows) in Dictionary(grouping: entries, by: { $0.modelMetadata?.modelId }) {
+                if let id { result[id] = RecognitionCosts(entries: rows, modelID: id) }
+            }
+            costs = result
+        }
+    }
+
+    private func row(_ model: ModelManifestModel) -> some View {
+        let selected = selectedID == model.id
+        let state = ModelResidency(
+            modelID: model.id, installed: selected ? selectedInstalled : installedIDs.contains(model.id),
+            runtime: controller.modelRuntimeState
+        )
+        return HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.displayName).fontWeight(.medium)
+                HStack(spacing: 6) {
+                    if state == .loading || state == .failed {
+                        Image(state == .loading ? "ListikLoading" : "ListikError")
+                            .resizable().scaledToFit().frame(width: 20, height: 20).accessibilityHidden(true)
+                    }
+                    Text(readiness(state)).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 4) {
+                Text("Batch · \(cost(costs[model.id]?.batchPerMinute))")
+                Text("Stream finish · \(cost(costs[model.id]?.streamFinishPerMinute))")
+            }
+            .font(.callout)
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+            Button(selected ? "Selected" : "Select") {
+                controller.updateSelectedModelId(model.id)
+            }
+            .disabled(selected || controller.isDownloadingModel || controller.dictationRuntimeState != .idle)
+        }
+        .padding(.vertical, 3)
+    }
+
+    private func readiness(_ state: ModelResidency) -> String {
+        switch state {
+        case .unavailable: "Not installed"
+        case .cold: "Installed · Cold start"
+        case .loading: "Loading"
+        case .ready: "In memory"
+        case .failed: "Load failed"
+        }
+    }
+
+    private func cost(_ seconds: Double?) -> String {
+        guard let seconds else { return "No measurements" }
+        return "60 s → " + seconds.formatted(.number.precision(.fractionLength(1...3))) + " s"
+    }
+}
+
+private struct SettingsSearchRequest: Equatable, Sendable {
+    let id = UUID()
+    let page: SettingsPage
+}
+
+private extension EnvironmentValues {
+    @Entry var settingsSearchRequest: SettingsSearchRequest?
+}
+
+extension View {
+    func voicePenCommandPalette(
+        controller: AppController, selectedSection: Binding<VoicePenSettingsSection?>
+    ) -> some View {
+        modifier(WorkspacePaletteModifier(controller: controller, selectedSection: selectedSection))
+    }
+}
+
+extension Notification.Name {
+    static let voicePenOpenCommands = Notification.Name("VoicePen.openCommands")
+}
+
+private struct WorkspacePaletteModifier: ViewModifier {
+    @ObservedObject var controller: AppController
+    @Binding var selectedSection: VoicePenSettingsSection?
+    @State private var showingPalette = false
+    @State private var pending: WorkspaceCommand?
+    @State private var request: SettingsSearchRequest?
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.settingsSearchRequest, request)
+            .onChange(of: selectedSection) { _, selected in
+                if selected != .config { request = nil }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .voicePenOpenCommands)) { event in
+                guard let owner = event.object as? AppController, owner === controller else { return }
+                showingPalette = true
+            }
+            .sheet(isPresented: $showingPalette, onDismiss: runPendingCommand) {
+                WorkspacePalette(controller: controller) { command in
+                    pending = command
+                    showingPalette = false
+                }
+            }
+    }
+
+    private func runPendingCommand() {
+        guard let command = pending else { return }
+        pending = nil
+        switch command {
+        case .quickHistory: controller.quickHistory.show()
+        case .section(.config): controller.requestMainWindowNavigation(.settings)
+        case .section(let section): selectedSection = section
+        case .settings(let page):
+            request = SettingsSearchRequest(page: page)
+            selectedSection = .config
+        case .selectModel(let model):
+            selectedSection = .model
+            controller.updateSelectedModelId(model.id)
+        case .startMeeting:
+            if controller.canStartMeetingRecording { controller.startMeetingRecording() }
+        case .about: ListikAboutView.show()
+        }
+    }
+}
+
+private struct WorkspacePalette: View {
+    @ObservedObject var controller: AppController
+    let complete: (WorkspaceCommand?) -> Void
+    @State private var query = ""
+    @State private var selection = CommandSelection()
+    @FocusState private var focused: Bool
+
+    private var commands: [WorkspaceCommand] {
+        WorkspaceCommand.available(
+            models: controller.modelManifest.pickerModels,
+            canChangeModel: controller.dictationRuntimeState == .idle && !controller.isDownloadingModel,
+            canStartMeeting: controller.canStartMeetingRecording,
+            modesEnabled: VoicePenConfig.modesFeatureEnabled
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search commands and settings", text: $query)
+                    .font(.title3)
+                    .textFieldStyle(.plain)
+                    .focused($focused)
+                    .onSubmit { accept() }
+                    .onKeyPress(.downArrow) {
+                        selection.move(1)
+                        return .handled
+                    }
+                    .onKeyPress(.upArrow) {
+                        selection.move(-1)
+                        return .handled
+                    }
+                Button(action: cancel) {
+                    Label("Close", systemImage: "xmark.circle.fill")
+                }
+                .keyboardShortcut(.cancelAction)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help("Close (Esc)")
+            }
+            Divider()
+            ScrollViewReader { reader in
+                ScrollView {
+                    if selection.matches.isEmpty {
+                        ContentUnavailableView.search(text: query)
+                    } else {
+                        VStack(spacing: 2) {
+                            ForEach(selection.matches.indices, id: \.self) { i in
+                                let command = selection.matches[i]
+                                Button {
+                                    accept(i)
+                                } label: {
+                                    HStack {
+                                        Text(command.title)
+                                        Spacer()
+                                        Text(hint(command)).foregroundStyle(.secondary)
+                                    }
+                                    .padding(.horizontal, 12).padding(.vertical, 9)
+                                    .background(
+                                        selection.index == i ? Color.accentColor.opacity(0.18) : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 8)
+                                    )
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityAddTraits(selection.index == i ? .isSelected : [])
+                                .id(i)
+                            }
+                        }
+                    }
+                }
+                .onChange(of: selection.index) { _, index in reader.scrollTo(index) }
+                .onChange(of: query) { _, _ in reader.scrollTo(0, anchor: .top) }
+            }
+            Divider()
+            Text("↑ ↓  Navigate      ↩  Run      Esc  Close").font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(18)
+        .frame(width: 520, height: 390)
+        .onAppear { focused = true }
+        .onChange(of: commands, initial: true) { _, commands in selection.filter(commands, query: query) }
+        .onChange(of: query) { _, query in selection.filter(commands, query: query) }
+    }
+
+    private func hint(_ command: WorkspaceCommand) -> String {
+        switch command {
+        case .section(let section): String(section.navigationHelp.dropFirst(section.title.count)).trimmingCharacters(in: .whitespaces)
+        case .quickHistory: "⌃⇧H"
+        case .startMeeting: "⌘R"
+        case .selectModel: "Models"
+        default: ""
+        }
+    }
+
+    private func accept(_ index: Int? = nil) {
+        if let command = selection.accept(at: index) { complete(command) }
+    }
+
+    private func cancel() {
+        selection.dismiss()
+        complete(nil)
     }
 }

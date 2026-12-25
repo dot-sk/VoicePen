@@ -2,9 +2,7 @@
 
 ## Context
 
-The [handoff reference](Reference.png) illustrates the relative placement of the caption and microphone. **Keep the current VoicePen microphone, including its slim silhouette and purple-to-warm gradient.** These two user decisions override the blue, wider microphone in the PNG, `Indicator.patch` and sample dimensions. The wallpaper and surrounding empty space are outside the component.
-
-![Layout reference only. The shipped indicator keeps the existing VoicePen shape and colors.](Reference.png)
+[Approved «Реплика»](../../../Docs/redesign.html) supersedes Reference.png and the prior single-bar gradient microphone. Use one stationary, click-through panel and the existing status bubble.
 
 The working tree already has `DictationPreview`, a latest-only stream consumed by `DictationPipeline`, and a nonactivating `BottomOverlayWindowController`. The current panel changes size on the first draft and selects a screen again on the transition into recording. See [proposal](proposal.md).
 
@@ -14,27 +12,11 @@ Reuse the existing capture, preview and overlay lifetimes. Include startup, capt
 
 ## Decisions
 
-### Keep the microphone intact
+### Recording feedback
 
-Reuse `ListeningMicrophoneIndicatorView` from `RecordingWaveformView.swift`. Do **not** apply `Indicator.patch`. It passes a dry run but changes both the silhouette and palette. Preserve the existing material, highlights, border and vertical theme gradient (purple 0.64, red 0.96, orange 0.78). Keep the centered white bar, display link, cached level provider, 45 ms smoothing and 0.18 fallback. Only bar height responds to sound. Keep the listening accessibility label. Scope any light appearance override to the caption so the microphone retains its theme.
+Use four warm strokes in a dark compact capsule below a separate two-line draft, with the same horizontal center. Each stroke represents 80 ms of the microphone envelope. Keep only the recent 20 ms peaks of the existing voice-band analysis and read four consecutive intervals on each display refresh. Read the cached levels from oldest on the left to newest on the right, with a common height scale and a short release into silence. Expire stale levels and reset between attempts. Keep meter updates out of application state. Preserve the existing panel frame, display selection and status interactions. Keep the clock local to the capture session. Show monospaced elapsed digits from 00:30 without moving the draft. Clear on every exit. Collapse on cancellation only, bypassing motion when requested and invalidating stale completion on restart.
 
-### Fit the bubble inside a stationary window
-
-Use one state-based size definition for SwiftUI and AppKit. Adapt the supplied `VoicePenDictationHUD.swift` layout as follows. All dimensions below are first-build visual targets in macOS points, measured from the top left of the visible composition.
-
-| Element | Target |
-| --- | --- |
-| Recording window | 424 × 152 including 24 transparent points per side |
-| Visible composition | 376 × 104, centered horizontally |
-| Caption | Content-sized capsule, up to 376 wide, bottom center at (188, 60) |
-| Text | Centered system regular 15, up to 332 wide, one or two lines |
-| Existing microphone | 26 × 54 at (175, 50), center (188, 77), overlap 10, protrusion 44 |
-| Existing bar | Width 3.2, height 12–48, centered and growing both ways |
-| Other states | Fit the same glass bubble to the status and its controls, keeping the bottom center fixed |
-
-The 10-point overlap leaves room for both lines in the compact bubble. The current 112 × 88 wrapper is layout space. Align the actual capsule using its center, without scaling or clipping its effects. Reserve the maximum area in the transparent window only. Grow the visible glass horizontally from the center and upward when text wraps. Shrink on shorter revisions and compact statuses. Avoid font scaling and timer-driven refreshes.
-
-At `recordingStarting`, anchor the panel at the pointer display's visible horizontal center and minimum Y + 28. The microphone bottom is 52 points above the usable lower edge. Keep this anchor into `recording`. Draft updates change only content. If the screen disappears, reanchor on an available display. Keep the anchor through an empty draft while stopping and all following statuses. Release it when hidden or on a fresh press. Standalone loading uses the current pointer display. Keep recording click-through and scope hit-test suppression to the recording HUD so processing Cancel remains usable.
+At `recordingStarting`, anchor the panel at the pointer display's visible horizontal center and minimum Y + 28. Use the approved gap below the caption. Keep this anchor into `recording`. Draft updates change only content. If the screen disappears, reanchor on an available display. Keep the anchor through an empty draft while stopping and all following statuses. Release it when hidden or on a fresh press. Standalone loading uses the current pointer display. Keep recording click-through and scope hit-test suppression to the recording HUD so processing Cancel remains usable.
 
 ### Compact glass surface and text
 

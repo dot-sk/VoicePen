@@ -20,7 +20,7 @@
 
 - [x] 3.1 Run `openspec validate redesign-dictation-hud --strict`, `make test`, `make build` and `git diff --check`. Record results and any unavailable checks.
 - [x] 3.2 Run the overlay and pipeline smoke checks with the experimental runtime and public audio. Verify provisional text before release, one complete insertion, no focus change and no added recognizer. Check an ordinary launch stays indicator-only.
-- [ ] 3.3 Review real windows against Reference.png with the microphone overrides in design.md. Check silence, sustained speech, 100 lines, long words, a second monitor, full screen, dark and light desktops, Reduce Transparency and increased contrast. Record available OS coverage, legibility, stationary placement and bar containment.
+- [ ] 3.3 Review real windows against Docs/redesign.html. Check silence, sustained speech, 100 lines, long words, a second monitor, full screen, dark and light desktops, Reduce Transparency and increased contrast. Record available OS coverage, legibility, stationary placement and bar containment.
 
 ## 4. Share the glass surface after recording
 
@@ -28,10 +28,20 @@
 - [x] 4.2 Render a single anchored glass bubble for captions and statuses with 17 pt regular text, measured endings, lighter glass treatment and accessible alternatives.
 - [x] 4.3 Repeat strict validation, tests, Debug build, signing and public replay. Review synthetic transitions, contrast and long text.
 
-## Verification notes
+## 5. Approved «Реплика» revision
+
+- [x] 5.1 Cover Delayed capture clock and Cancel a live attempt with Swift Testing for startup, boundary, revisions, silence, exit, cancellation, reduced motion and immediate restart. Keep existing capture, placement and level tests.
+- [x] 5.2 Implement the four-stroke capsule, delayed elapsed time and cancellation feedback. Preserve the existing draft and status pipeline.
+- [x] 5.3 Run strict validation, make test and make build, then review synthetic renders and transitions.
+
+## Verification notes for the earlier design
 
 - macOS 27.2.1, one display. The AppKit smoke used public audio, a private text field and synthetic drafts. The recording panel retained its frame and click-through behavior while preserving focus, selection and clipboard. Loading, progress, success and error replaced the caption at the same location. A local click on Cancel invoked the processing callback.
 - The initial two-line SwiftUI truncation omitted the last paragraph. Measured suffixes preserved the ending in the 100-line, unbroken-word and mixed-language renders. The existing slim microphone and bar stayed inside their bounds at fixed quiet and peak levels.
 - Light and dark backdrops and explicit accessibility variants were rendered in test windows. AppKit bitmap caching cannot establish final compositor appearance over arbitrary desktops. Physical display migration, full-screen Spaces, system accessibility switches and macOS 15 remain unverified. Simulated display tests covered selection, removal and restart.
 - Both strict OpenSpec validations, `make test` (852 tests), `make build CONFIGURATION=Debug`, `git diff --check` and strict deep signature verification passed. An earlier concurrent test/build run had a single meeting timeout assertion fail. Subsequent sequential runs passed.
 - The smoke client checked the ordinary argument gate separately, then ran `--test-overlay --render-examples --pipeline` with the experimental framework. Both warm runs showed a provisional draft after 1.626–1.629 seconds, then one complete insertion 51–68 ms after release. These measurements exclude real hotkeys and external paste. The VoicePen application itself was not launched.
+
+## Verification for «Реплика»
+
+Strict validation, Debug build, 920 unit tests and 19 hosted integration tests passed. Four opt-in model checks skipped missing fixtures. Reviewed synthetic light and dark renders. Clock, cancel, restart and placement transitions were covered by automated checks. The remaining real desktop checks are tracked in 3.3.

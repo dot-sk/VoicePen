@@ -1,12 +1,20 @@
 @preconcurrency import AVFoundation
 import Foundation
 
+nonisolated protocol MicrophoneSampleSink: Sendable {
+    func append(_ samples: [Float])
+    func cancel()
+}
+
+extension DictationStream: MicrophoneSampleSink {}
+
 // Capture delivers ordered buffers. The owner drains capture before finish or cancel.
 nonisolated final class MicrophoneSourceSession: @unchecked Sendable {
     typealias Sink = @Sendable (AVAudioPCMBuffer) throws -> Void
     private let mono: PCMStreamConverter?
     private let raw: PCMStreamConverter
-    private let rawStream: DictationStream?
+    private let rawStream: (any MicrophoneSampleSink)?
+    private let onFirstSample: (@Sendable (TimeInterval) -> Void)?
     private let onRaw: Sink
     private let meter: LiveRecordingMeter
     private let suppression: MicrophoneSuppressionWorker?
@@ -32,7 +40,8 @@ nonisolated final class MicrophoneSourceSession: @unchecked Sendable {
         denoiser: (any MicrophoneDenoising)?,
         meter: LiveRecordingMeter,
         onProcessed: Sink? = nil,
-        dictationStream: DictationStream? = nil,
+        dictationStream: (any MicrophoneSampleSink)? = nil,
+        onFirstSample: (@Sendable (TimeInterval) -> Void)? = nil,
         onRaw: @escaping Sink,
         onFailure: @escaping @Sendable () -> Void,
         now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
@@ -45,6 +54,7 @@ nonisolated final class MicrophoneSourceSession: @unchecked Sendable {
         raw = try PCMStreamConverter(inputFormat: deviceMono, outputFormat: target)
         self.now = now
         started = now()
+        self.onFirstSample = onFirstSample
         self.onRaw = onRaw
         self.onFailure = onFailure
         self.meter = meter
@@ -118,6 +128,9 @@ nonisolated final class MicrophoneSourceSession: @unchecked Sendable {
         let arrival = now()
         guard lock.withLock({ !closed && failure == nil }) else { return }
         do {
+            if let onFirstSample, firstBufferTime == nil {
+                onFirstSample(arrival - Double(buffer.frameLength) / buffer.format.sampleRate)
+            }
             try consume(mono?.convert(buffer) ?? buffer)
             lock.withLock {
                 guard !closed, failure == nil else { return }
@@ -193,13 +206,13 @@ nonisolated private final class MicrophoneSuppressionWorker: @unchecked Sendable
     private let stream: any MicrophoneDenoisingStream
     private let meter: LiveRecordingMeter
     private let sink: MicrophoneSourceSession.Sink?
-    private let dictationStream: DictationStream?
+    private let dictationStream: (any MicrophoneSampleSink)?
     private var samples: [Float] = []
     private var emitted = 0
 
     init(
         stream: any MicrophoneDenoisingStream, meter: LiveRecordingMeter,
-        sink: MicrophoneSourceSession.Sink?, dictationStream: DictationStream?, limit: Int
+        sink: MicrophoneSourceSession.Sink?, dictationStream: (any MicrophoneSampleSink)?, limit: Int
     ) {
         self.stream = stream
         self.meter = meter

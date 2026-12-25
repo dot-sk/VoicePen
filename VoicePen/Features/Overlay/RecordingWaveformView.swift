@@ -1,96 +1,86 @@
 import SwiftUI
 
 struct ListeningMicrophoneIndicatorView: View {
-    @Environment(\.voicePenTheme) private var theme
-    let levelProvider: @Sendable () -> Double?
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
+    let waveformProvider: RecordingWaveformProvider
+    var captureStart: ContinuousClock.Instant?
 
     var body: some View {
-        ZStack {
-            Capsule()
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            theme.purple.opacity(0.64),
-                            theme.red.opacity(0.96),
-                            theme.orange.opacity(0.78)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                .frame(width: 26, height: 54)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(alignment: .topLeading) {
-                    Capsule()
-                        .fill(theme.purple.opacity(0.34))
-                        .frame(width: 7, height: 28)
-                        .blur(radius: 3)
-                        .offset(x: 6, y: 6)
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    Capsule()
-                        .fill(theme.orange.opacity(0.35))
-                        .frame(width: 12, height: 22)
-                        .blur(radius: 5)
-                        .offset(x: -4, y: -5)
-                }
-                .overlay {
-                    Capsule()
-                        .strokeBorder(theme.borderStrong, lineWidth: 0.8)
-                        .padding(0.5)
-                }
-                .overlay {
-                    RecordingLevelBarLayerView(levelProvider: levelProvider)
-                        .frame(width: 26, height: 54)
-                }
+        let solid = opaque || contrast == .increased
+        HStack(spacing: 0) {
+            RecordingLevelBarLayerView(waveformProvider: waveformProvider)
+                .id(captureStart)
+                .frame(width: 25, height: 22)
+                .accessibilityLabel("VoicePen is listening")
+            if let captureStart {
+                CaptureTimeLabel(start: captureStart)
+                    .id(captureStart)
+            }
         }
-        .frame(width: 112, height: 88)
-        .accessibilityLabel("VoicePen is listening")
+        .fixedSize()
+        .padding(.horizontal, 12)
+        .frame(height: 33)
+        .background {
+            if solid {
+                Capsule().fill(Color.black)
+            } else {
+                OverlayBubbleSurface(shape: Capsule(), solid: false)
+            }
+        }
+        .environment(\.colorScheme, .dark)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct CaptureTimeLabel: View {
+    let start: ContinuousClock.Instant
+    @State private var label: String?
+
+    var body: some View {
+        Text(label ?? "")
+            .font(.system(size: 13, weight: .medium).monospacedDigit())
+            .foregroundStyle(.white)
+            .padding(.leading, label == nil ? 0 : 8)
+            .accessibilityHidden(label == nil)
+            .task(id: start) {
+                let clock = ContinuousClock()
+                var next = start + .seconds(30)
+                while !Task.isCancelled {
+                    do {
+                        try await clock.sleep(until: next)
+                    } catch {
+                        return
+                    }
+                    let now = clock.now
+                    label = OverlayViewModel.elapsedLabel(since: start, at: now)
+                    next = start + .seconds(start.duration(to: now).components.seconds + 1)
+                }
+            }
     }
 }
 
 private struct RecordingLevelBarLayerView: NSViewRepresentable {
-    let levelProvider: @Sendable () -> Double?
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(levelProvider: levelProvider)
-    }
+    let waveformProvider: RecordingWaveformProvider
 
     func makeNSView(context: Context) -> RecordingLevelBarNSView {
         let view = RecordingLevelBarNSView()
-        context.coordinator.attach(view)
+        view.waveformProvider = waveformProvider
         return view
     }
 
     func updateNSView(_ nsView: RecordingLevelBarNSView, context: Context) {
-        context.coordinator.levelProvider = levelProvider
-        context.coordinator.attach(nsView)
-    }
-
-    @MainActor
-    final class Coordinator {
-        var levelProvider: @Sendable () -> Double?
-        private weak var view: RecordingLevelBarNSView?
-
-        init(levelProvider: @escaping @Sendable () -> Double?) {
-            self.levelProvider = levelProvider
-        }
-
-        func attach(_ view: RecordingLevelBarNSView) {
-            self.view = view
-            view.levelProvider = levelProvider
-            view.startAnimating()
-        }
+        nsView.waveformProvider = waveformProvider
     }
 }
 
 @MainActor
 private final class RecordingLevelBarNSView: NSView {
-    private let barLayer = CALayer()
+    private let bars = (0..<4).map { _ in CALayer() }
     private var displayLink: CADisplayLink?
-    private var displayedLevel = fallbackLevel
+    private var displayedLevels = SIMD4<Double>.zero
     private var lastFrameTime: CFTimeInterval?
-    var levelProvider: (@Sendable () -> Double?)?
+    var waveformProvider: RecordingWaveformProvider = { .zero }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -104,7 +94,7 @@ private final class RecordingLevelBarNSView: NSView {
 
     override func layout() {
         super.layout()
-        updateBarGeometry()
+        updateBars()
     }
 
     override func viewDidMoveToWindow() {
@@ -117,7 +107,7 @@ private final class RecordingLevelBarNSView: NSView {
         }
     }
 
-    func startAnimating() {
+    private func startAnimating() {
         guard displayLink == nil, window != nil else { return }
 
         let displayLink = displayLink(target: self, selector: #selector(displayFrame(_:)))
@@ -135,13 +125,11 @@ private final class RecordingLevelBarNSView: NSView {
         wantsLayer = true
         layer?.masksToBounds = false
 
-        barLayer.backgroundColor = NSColor.white.withAlphaComponent(0.9).cgColor
-        barLayer.cornerRadius = 1.5
-        barLayer.shadowColor = NSColor.white.cgColor
-        barLayer.shadowOpacity = 0.24
-        barLayer.shadowRadius = 3
-        barLayer.shadowOffset = .zero
-        layer?.addSublayer(barLayer)
+        for bar in bars {
+            bar.backgroundColor = NSColor(srgbRed: 1, green: 0.698, blue: 0.592, alpha: 1).cgColor
+            bar.cornerRadius = 2
+            layer?.addSublayer(bar)
+        }
     }
 
     @objc
@@ -154,66 +142,27 @@ private final class RecordingLevelBarNSView: NSView {
         )
         lastFrameTime = displayLink.timestamp
 
-        let targetLevel = min(1, max(0, levelProvider?() ?? Self.fallbackLevel))
-        let timeConstant = Self.levelSmoothingTimeConstant
-        let response = 1 - exp(-deltaTime / timeConstant)
-        displayedLevel += (targetLevel - displayedLevel) * response
-
-        if abs(displayedLevel - targetLevel) < 0.002 {
-            displayedLevel = targetLevel
+        let target = waveformProvider()
+        for index in bars.indices {
+            let delta = target[index] - displayedLevels[index]
+            let timeConstant = delta > 0 ? 0.018 : 0.032
+            let response = 1 - exp(-deltaTime / timeConstant)
+            displayedLevels[index] += abs(delta) < 0.002 ? delta : delta * response
         }
-
-        let barHeight = Self.barHeight(for: displayedLevel, trembleTime: displayLink.timestamp)
-        updateBarTransform(height: barHeight)
+        updateBars()
     }
 
-    private func updateBarGeometry() {
+    private func updateBars() {
         guard bounds.width > 0, bounds.height > 0 else { return }
-
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        barLayer.bounds = CGRect(x: 0, y: 0, width: Self.barWidth, height: Self.maximumBarHeight)
-        barLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
-        let barHeight = Self.barHeight(for: displayedLevel)
-        applyBarTransform(height: barHeight)
-        CATransaction.commit()
-    }
-
-    private func updateBarTransform(height: CGFloat? = nil) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        applyBarTransform(height: height)
-        CATransaction.commit()
-    }
-
-    private static func tremble(for level: Double, at trembleTime: CFTimeInterval) -> CGFloat {
-        let trembleIntensity = min(1, max(0, (level - 0.12) / 0.88))
-        let tremble = sin(trembleTime * 48) * 2.2 + sin(trembleTime * 83) * 1.1
-        return CGFloat(tremble * trembleIntensity)
-    }
-
-    private static func barHeight(for level: Double, trembleTime: CFTimeInterval? = nil) -> CGFloat {
-        let baseHeight = Self.minimumBarHeight + CGFloat(level) * Self.barTravel
-        guard let trembleTime else {
-            return baseHeight
+        for (index, bar) in bars.enumerated() {
+            let height = 4 + 17 * displayedLevels[index]
+            bar.bounds = CGRect(x: 0, y: 0, width: 4, height: height)
+            bar.position = CGPoint(x: bounds.midX + (CGFloat(index) - 1.5) * 7, y: bounds.midY)
         }
-
-        let liveHeight = baseHeight + tremble(for: level, at: trembleTime)
-        return min(Self.maximumBarHeight, max(Self.minimumBarHeight, liveHeight))
+        CATransaction.commit()
     }
-
-    private func applyBarTransform(height: CGFloat? = nil) {
-        let height = min(Self.maximumBarHeight, max(Self.minimumBarHeight, height ?? Self.barHeight(for: displayedLevel)))
-        let scaleY = height / Self.maximumBarHeight
-        barLayer.transform = CATransform3DMakeScale(1, scaleY, 1)
-    }
-
-    private static let fallbackLevel = 0.18
-    private static let barWidth: CGFloat = 3.2
-    private static let minimumBarHeight: CGFloat = 12
-    private static let maximumBarHeight: CGFloat = 48
-    private static let barTravel = maximumBarHeight - minimumBarHeight
-    private static let levelSmoothingTimeConstant = 0.045
 }
 
 struct RecordingWaveformView: View {
