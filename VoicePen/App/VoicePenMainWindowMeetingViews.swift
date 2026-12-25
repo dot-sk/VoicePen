@@ -1,6 +1,13 @@
 import SwiftUI
 
 struct MeetingHistoryActions {
+    var retryTitle = "Transcribe"
+    var requestedMeeting: MainWindowNavigationRequest?
+    var missingModelName: String?
+    var downloadingEntryID: UUID?
+    var processingEntryID: UUID?
+    var downloadProgress: Double?
+    var busy = false
     let retryProcessing: (MeetingHistoryEntry) -> Void
     let copyTranscript: (MeetingHistoryEntry) -> Void
     let deleteEntry: (MeetingHistoryEntry.ID) -> Void
@@ -54,6 +61,13 @@ struct MeetingHistoryActions {
             },
             cancelRecording: { controller.cancelMeetingRecording() }
         )
+        requestedMeeting = controller.mainWindowNavigationRequest
+        downloadingEntryID = controller.isDownloadingModel ? controller.meetingStore.waitingEntryID : nil
+        processingEntryID = controller.appState == .meetingProcessing ? controller.meetingStore.retryEntryID : nil
+        downloadProgress = controller.modelDownloadProgress
+        busy = controller.appState.showsMeetingRecordingPanel || controller.dictationRuntimeState != .idle
+        missingModelName = controller.isModelInstalled ? nil : controller.selectedModel.displayName
+        retryTitle = controller.isModelInstalled ? "Transcribe" : "Download & Transcribe"
     }
 
     static let preview = MeetingHistoryActions(
@@ -73,6 +87,7 @@ struct MeetingHistoryActions {
 struct MeetingRecordingControlsState: Equatable {
     var isCaptureActive: Bool
     var canStartRecording: Bool
+    var missingModelName: String?
 
     @MainActor
     init(controller: AppController) {
@@ -80,6 +95,7 @@ struct MeetingRecordingControlsState: Equatable {
             isCaptureActive: controller.appState.isMeetingCaptureActive,
             canStartRecording: controller.canStartMeetingRecording
         )
+        missingModelName = controller.isModelInstalled ? nil : controller.selectedModel.displayName
     }
 
     init(isCaptureActive: Bool = false, canStartRecording: Bool = true) {
@@ -91,8 +107,8 @@ struct MeetingRecordingControlsState: Equatable {
 struct MeetingsView: View {
     @ObservedObject var meetingHistoryStore: MeetingHistoryStore
     let recordingState: MeetingRecordingControlsState
+    private var processing: MeetingProcessingControl?
     let actions: MeetingHistoryActions
-    @Environment(\.voicePenTheme) private var theme
     @State private var selectedID: MeetingHistoryEntry.ID?
     @State private var entryPendingDeletion: MeetingHistoryEntry?
     @State private var focusedEntry: MeetingHistoryEntry?
@@ -109,6 +125,7 @@ struct MeetingsView: View {
         self.meetingHistoryStore = meetingHistoryStore
         recordingState = MeetingRecordingControlsState(controller: controller)
         actions = MeetingHistoryActions(controller: controller)
+        processing = MeetingProcessingControl(controller: controller)
     }
 
     init(
@@ -134,18 +151,21 @@ struct MeetingsView: View {
             searchText: $searchText,
             listModel: listModel,
             hasSourceEntries: !meetingHistoryStore.entries.isEmpty,
-            searchPlaceholder: "Search meetings",
-            emptyTitle: "No meetings yet",
-            emptySystemImage: "person.2.wave.2",
-            emptyDescription: "Finished meeting transcripts will appear here.",
+            libraryTitle: "Meetings",
+            isRecording: recordingState.isCaptureActive,
+            missingModelName: recordingState.missingModelName,
+            emptyTitle: recordingState.isCaptureActive ? "Recording meeting" : "No meetings yet",
+            emptyDescription: recordingState.isCaptureActive
+                ? "Stop recording to save this meeting." : "Finished meeting transcripts will appear here.",
+            emptyArtwork: recordingState.isCaptureActive ? "ListikProcessing" : "ListikSleep",
             noMatchesTitle: "No meetings found",
-            noMatchesSystemImage: "magnifyingglass",
             noMatchesDescription: "Try another search query."
         ) {
             meetingRecordingControls
         } rowContent: { entry in
             MeetingRowView(
                 entry: entry,
+                retryTitle: actions.retryTitle,
                 retryAction: { actions.retryProcessing(entry) },
                 copyAction: { actions.copyTranscript(entry) },
                 deleteAction: { entryPendingDeletion = entry }
@@ -154,7 +174,7 @@ struct MeetingsView: View {
             MeetingTranscriptWorkspace(
                 entry: focusedEntry(for: entry),
                 textUIState: textUIState(for: focusedEntry(for: entry)),
-                copyAction: { actions.copyTranscript($0) }
+                actions: actions
             )
         } sidebarContent: { entry in
             MeetingMetadataSection(
@@ -167,7 +187,12 @@ struct MeetingsView: View {
         .onAppear {
             refreshListModel()
             actions.cleanupExpiredRecoveryAudio()
-            selectedID = selectedID ?? listModel.entries.first?.id
+            selectedID = selectedID ?? actions.requestedMeeting?.meetingID ?? listModel.entries.first?.id
+        }
+        .onChange(of: actions.requestedMeeting) { _, request in
+            guard let id = request?.meetingID else { return }
+            searchText = ""
+            selectedID = id
         }
         .onChange(of: meetingHistoryStore.entries) { _, _ in
             focusedEntry = nil
@@ -208,65 +233,31 @@ struct MeetingsView: View {
         }
     }
 
-    private var canUseMeetingRecordingPrimaryAction: Bool {
-        recordingState.isCaptureActive || recordingState.canStartRecording
-    }
-
     @ViewBuilder
     private var meetingRecordingControls: some View {
-        HStack(spacing: 8) {
-            if recordingState.isCaptureActive {
-                Button(role: .destructive) {
-                    actions.cancelRecording()
-                } label: {
-                    Image(systemName: "xmark")
-                        .frame(width: 38, height: 38)
-                }
-                .buttonStyle(.borderless)
-                .help("Cancel Meeting Recording")
-                .accessibilityLabel("Cancel Meeting Recording")
-                .pointingHandCursor()
+        if recordingState.isCaptureActive {
+            Button(role: .destructive, action: actions.cancelRecording) {
+                Label("Cancel Meeting Recording", systemImage: "xmark")
+                    .labelStyle(.iconOnly)
             }
-
+            .transcriptGlassButton()
+            .help("Cancel Meeting Recording")
             Button {
                 _ = actions.toggleRecording()
             } label: {
-                HStack(spacing: 8) {
-                    if recordingState.isCaptureActive {
-                        RecordingPulseIcon(systemName: "stop.fill", color: .white)
-                        Text("Stop")
-                    } else {
-                        Image(systemName: "record.circle")
-                        Text("Start new recording")
-                    }
-                }
-                .font(.system(size: 13, weight: .regular))
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity, minHeight: 38)
-                .contentShape(Rectangle())
+                Label("Stop", systemImage: "stop.fill")
             }
-            .buttonStyle(.plain)
-            .background {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(meetingRecordingPrimaryButtonColor)
-            }
-            .opacity(canUseMeetingRecordingPrimaryAction ? 1 : 0.7)
-            .disabled(!canUseMeetingRecordingPrimaryAction)
-            .help(meetingRecordingPrimaryActionLabel)
-            .accessibilityLabel(meetingRecordingPrimaryActionLabel)
-            .pointingHandCursor(isEnabled: canUseMeetingRecordingPrimaryAction)
+            .buttonStyle(.borderedProminent)
+            .controlSize(.extraLarge)
+            .buttonBorderShape(.capsule)
+            .tint(.red)
+            .help("Stop Meeting Recording (⌘R)")
+            .accessibilityLabel("Stop Meeting Recording")
+        } else if let processing {
+            processing
+        } else {
+            RecordMeetingButton(enabled: recordingState.canStartRecording) { _ = actions.toggleRecording() }
         }
-    }
-
-    private var meetingRecordingPrimaryActionLabel: String {
-        recordingState.isCaptureActive ? "Stop Meeting Recording" : "Start Meeting Recording"
-    }
-
-    private var meetingRecordingPrimaryButtonColor: Color {
-        if recordingState.isCaptureActive {
-            return theme.red
-        }
-        return recordingState.canStartRecording ? theme.blue : theme.blue.opacity(0.45)
     }
 
     private var deleteConfirmationBinding: Binding<Bool> {
@@ -332,25 +323,33 @@ struct MeetingsView: View {
     }
 }
 
-private struct RecordingPulseIcon: View {
-    let systemName: String
-    var color: Color = .red
-    @State private var isDimmed = false
+struct RecordMeetingButton: View {
+    @Environment(\.voicePenTheme) private var theme
+    let enabled: Bool
+    let action: () -> Void
 
     var body: some View {
-        Image(systemName: systemName)
-            .foregroundStyle(color)
-            .opacity(isDimmed ? 0.45 : 1)
-            .scaleEffect(isDimmed ? 0.92 : 1.08)
-            .animation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true), value: isDimmed)
-            .onAppear {
-                isDimmed = true
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Circle().frame(width: 10, height: 10)
+                Text("Record meeting").fontWeight(.semibold)
+                Text("⌘R").font(.caption.weight(.medium)).opacity(0.85)
             }
+            .font(.system(size: 13))
+        }
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
+        .controlSize(.extraLarge)
+        .tint(theme.actionFill)
+        .disabled(!enabled)
+        .help("Record meeting (⌘R)")
+        .accessibilityLabel("Record meeting")
     }
 }
 
 private struct MeetingRowView: View {
     let entry: MeetingHistoryEntry
+    let retryTitle: String
     let retryAction: () -> Void
     let copyAction: () -> Void
     let deleteAction: () -> Void
@@ -358,30 +357,32 @@ private struct MeetingRowView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
+                Text(entry.createdAt.formatted(date: .omitted, time: .shortened))
+                Spacer()
+                Text(MeetingDurationFormatter.recordingText(entry.duration))
+            }
+            .font(.system(size: 13).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .help(entry.createdAt.formatted(date: .complete, time: .standard))
+
+            if entry.status != .completed {
                 Label(statusTitle, systemImage: statusIcon)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(statusColor)
                     .lineLimit(1)
-
-                Spacer()
-
-                Text("\(entry.createdAt.formatted(date: .omitted, time: .shortened)) · \(MeetingDurationFormatter.historyText(entry.duration))")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
             }
-
             Text(entry.previewText)
-                .font(.system(size: 13))
+                .font(.system(size: 14))
+                .lineSpacing(2)
                 .lineLimit(2)
         }
-        .padding(.vertical, 5)
+        .accessibilityHint(entry.displayStatus)
         .contextMenu {
             if entry.recoveryAudio != nil {
                 Button {
                     retryAction()
                 } label: {
-                    Label("Retry Processing", systemImage: "arrow.clockwise")
+                    Label(retryTitle, systemImage: "arrow.clockwise")
                 }
                 .disabled(!isRecoveryAudioAvailable)
             }
@@ -402,10 +403,11 @@ private struct MeetingRowView: View {
     }
 
     private var statusTitle: String {
-        entry.status.title
+        entry.displayStatus
     }
 
     private var statusIcon: String {
+        if case .available = entry.recoveryState { return "clock" }
         switch entry.status {
         case .completed:
             return "checkmark.circle"
@@ -417,11 +419,12 @@ private struct MeetingRowView: View {
     }
 
     private var statusColor: Color {
+        if case .available = entry.recoveryState { return .secondary }
         switch entry.status {
         case .completed:
             return .green
         case .partial:
-            return .yellow
+            return .orange
         case .failed:
             return .red
         }
@@ -438,12 +441,16 @@ private struct MeetingRowView: View {
 private struct MeetingTranscriptWorkspace: View {
     let entry: MeetingHistoryEntry?
     let textUIState: TranscriptTextUIState
-    let copyAction: (MeetingHistoryEntry) -> Void
+    let actions: MeetingHistoryActions
 
     var body: some View {
         Group {
             if let entry {
-                transcriptWorkspace(for: entry)
+                if let recovery = entry.recoveryState {
+                    recoveryView(entry, recovery)
+                } else {
+                    transcriptWorkspace(for: entry)
+                }
             } else {
                 ContentUnavailableView(
                     "Select a meeting",
@@ -454,122 +461,128 @@ private struct MeetingTranscriptWorkspace: View {
         }
     }
 
+    @ViewBuilder
+    private func recoveryView(_ entry: MeetingHistoryEntry, _ state: MeetingHistoryEntry.RecoveryState) -> some View {
+        switch state {
+        case let .available(deadline):
+            VStack(spacing: 14) {
+                if actions.processingEntryID == entry.id {
+                    ProgressView()
+                    Text("Transcribing meeting").font(.title2.weight(.semibold))
+                } else if actions.downloadingEntryID == entry.id {
+                    ProgressView(value: actions.downloadProgress).frame(width: 180)
+                    Text("Downloading model").font(.title2.weight(.semibold))
+                    Text("Transcription will start automatically when the model is ready.")
+                } else {
+                    Image("Listik").resizable().scaledToFit().frame(width: 80).accessibilityHidden(true)
+                    Text("Recording saved").font(.title2.weight(.semibold))
+                    if let model = actions.missingModelName {
+                        Text("Download \(model) to transcribe this meeting on your Mac.")
+                    } else {
+                        Text("Your model is ready. You can transcribe this recording on your Mac.")
+                    }
+                    Button(actions.retryTitle) { actions.retryProcessing(entry) }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.extraLarge)
+                        .buttonBorderShape(.capsule)
+                        .disabled(actions.busy)
+                }
+                Text("Audio available until \(deadline.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            .multilineTextAlignment(.center)
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .expired, .unavailable:
+            ContentUnavailableView {
+                Label {
+                    Text(entry.displayStatus)
+                } icon: {
+                    Image("ListikError").resizable().scaledToFit().frame(width: 80)
+                }
+            } description: {
+                Text(entry.pendingNotice ?? "VoicePen can’t read the saved audio for this meeting.")
+            }
+        }
+    }
+
     private func transcriptWorkspace(for entry: MeetingHistoryEntry) -> some View {
-        TranscriptTextWorkspace(
-            title: entry.createdAt.formatted(.dateTime.year().month().day().hour().minute().second()),
+        TranscriptTextEditor(
+            heading: TranscriptHeading(date: entry.createdAt, duration: entry.duration, isMeeting: true, speakerCount: entry.speakerCount),
             text: MeetingHistoryStore.displayText(for: entry),
             textSnapshot: textUIState.snapshot,
             selectionResetID: entry.id,
             copyAction: {
-                copyAction(entry)
+                actions.copyTranscript(entry)
             },
             isSecondaryText: entry.transcriptText.trimmed.isEmpty,
-            isCopyDisabled: entry.transcriptText.trimmed.isEmpty,
-            contentPadding: 0
+            isCopyDisabled: entry.transcriptText.trimmed.isEmpty
         )
     }
 }
 
 private struct MeetingMetadataSection: View {
-    @Environment(\.voicePenTheme) private var theme
     let entry: MeetingHistoryEntry?
     let textUIState: TranscriptTextUIState
     let actions: MeetingHistoryActions
     let deleteAction: (MeetingHistoryEntry) -> Void
 
     var body: some View {
-        Group {
-            if let entry {
-                VStack(spacing: 0) {
-                    ScrollView {
-                        metadataContent(for: entry)
-                            .padding(16)
+        if let entry {
+            let delete = { deleteAction(entry) }
+            TranscriptInspector(
+                heading: TranscriptHeading(date: entry.createdAt, duration: entry.duration, isMeeting: true, speakerCount: entry.speakerCount),
+                deleteTitle: "Delete recording",
+                delete: delete
+            ) {
+                TranscriptMetadataGrid(rows: overviewRows(for: entry))
+                if let recoveryAudio = entry.recoveryAudio {
+                    TranscriptSidebarSection(recoveryAudioStatusTitle(for: recoveryAudio)) {
+                        Text(recoveryAudioStatusMessage(for: recoveryAudio))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
                     }
-                    .frame(maxHeight: .infinity)
-                    .scrollIndicators(.automatic)
-
-                    Divider()
-
-                    deleteRecordingButton(for: entry)
+                    if entry.recoveryState == nil {
+                        retryButton(for: entry)
+                    }
                 }
-            } else {
-                ContentUnavailableView(
-                    "No meeting selected",
-                    systemImage: "sidebar.right",
-                    description: Text("Metadata appears after selecting a meeting.")
-                )
+                if entry.recoveryState == nil, let error = entry.errorMessage, !error.trimmed.isEmpty {
+                    TranscriptSidebarSection("Processing error") {
+                        Text(error).font(.callout).textSelection(.enabled)
+                    }
+                }
+                if !actions.existingArchivedAudioURLs(entry).isEmpty {
+                    revealArchivedAudioButton(for: entry)
+                }
+            } processing: {
+                TranscriptMetadataGrid(rows: processingRows(for: entry))
             }
         }
     }
 
-    private func metadataContent(for entry: MeetingHistoryEntry) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
-            if entry.recoveryAudio != nil {
-                TranscriptSidebarSection("Actions") {
-                    retryButton(for: entry)
-                }
-            }
-
-            TranscriptSidebarSection("Status") {
-                TranscriptMetadataValue(entry.status.title)
-            }
-
-            TranscriptSidebarSection("Recording") {
-                TranscriptMetadataValue(entry.createdAt.formatted(.dateTime.year().month().day().hour().minute().second()))
-            }
-
-            TranscriptSidebarSection("Duration") {
-                TranscriptMetadataValue(MeetingDurationFormatter.historyText(entry.duration))
-            }
-
-            TranscriptSidebarSection("Audio sources") {
-                TranscriptMetadataGrid(rows: audioSourceRows(for: entry))
-            }
-
-            TranscriptSidebarSection("Processing") {
-                TranscriptMetadataGrid(rows: processingRows(for: entry))
-            }
-
-            TranscriptSidebarSection("Speakers detected") {
-                TranscriptMetadataValue(speakerCountText(for: entry))
-            }
-
-            if let recoveryAudio = entry.recoveryAudio {
-                TranscriptSidebarSection(recoveryAudioStatusTitle(for: recoveryAudio)) {
-                    Text(recoveryAudioStatusMessage(for: recoveryAudio))
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                }
-            }
-
-            if let errorMessage = entry.errorMessage, !errorMessage.trimmed.isEmpty {
-                TranscriptSidebarSection("Processing error") {
-                    Text(errorMessage)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                }
-            }
-
-            if !actions.existingArchivedAudioURLs(entry).isEmpty {
-                TranscriptSidebarSection("Local recording") {
-                    revealArchivedAudioButton(for: entry)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    private func overviewRows(for entry: MeetingHistoryEntry) -> [(label: String, value: String)] {
+        var rows = [
+            ("Status", entry.displayStatus),
+            ("Recorded", entry.createdAt.formatted(date: .abbreviated, time: .standard)),
+            ("Duration", MeetingDurationFormatter.recordingText(entry.duration)),
+            ("Microphone", entry.sourceFlags.microphoneCaptured ? "Captured" : "Not captured"),
+            ("System audio", entry.sourceFlags.systemAudioCaptured ? "Captured" : "Not captured"),
+            ("Speakers detected", speakerCountText(for: entry))
+        ]
+        if !entry.transcriptText.isEmpty { rows.append(("Text", textUIState.metrics.statusText)) }
+        return rows
     }
 
     private func retryButton(for entry: MeetingHistoryEntry) -> some View {
         Button {
             actions.retryProcessing(entry)
         } label: {
-            Label("Retry Processing", systemImage: "arrow.clockwise")
+            Label(actions.retryTitle, systemImage: "arrow.clockwise")
         }
         .disabled(!isRecoveryAudioAvailable(entry))
-        .help("Retry Processing")
-        .accessibilityLabel("Retry Processing")
+        .help(actions.retryTitle)
+        .accessibilityLabel(actions.retryTitle)
     }
 
     private func revealArchivedAudioButton(for entry: MeetingHistoryEntry) -> some View {
@@ -580,31 +593,6 @@ private struct MeetingMetadataSection: View {
         }
         .help("Reveal in Finder")
         .accessibilityLabel("Reveal in Finder")
-    }
-
-    private func deleteRecordingButton(for entry: MeetingHistoryEntry) -> some View {
-        Button(role: .destructive) {
-            deleteAction(entry)
-        } label: {
-            Label("Delete recording", systemImage: "trash")
-                .font(.system(size: 13, weight: .semibold))
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(theme.red)
-        .contentShape(Rectangle())
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .help("Delete recording")
-        .accessibilityLabel("Delete recording")
-        .pointingHandCursor()
-    }
-
-    private func audioSourceRows(for entry: MeetingHistoryEntry) -> [(label: String, value: String)] {
-        [
-            ("Microphone", entry.sourceFlags.microphoneCaptured ? "Captured" : "Not captured"),
-            ("System audio", entry.sourceFlags.systemAudioCaptured ? "Captured" : "Not captured")
-        ]
     }
 
     private func processingRows(for entry: MeetingHistoryEntry) -> [(label: String, value: String)] {
@@ -699,8 +687,8 @@ private struct MeetingMetadataSection: View {
             return "The retry window has expired."
         }
 
-        if !recoveryAudio.hasAvailableAudio() {
-            return "The saved audio files are missing."
+        if !recoveryAudio.isAvailableForRetry() {
+            return "The saved audio files are missing or unreadable."
         }
 
         return "Retry is available until \(recoveryAudio.expiresAt.formatted(date: .abbreviated, time: .shortened))."

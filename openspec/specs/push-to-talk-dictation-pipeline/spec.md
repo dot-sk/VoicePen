@@ -283,6 +283,18 @@ Prepared GigaAM dictation SHALL use its accepted local runtime and captured capa
 - **WHEN** GigaAM returns no usable speech or a native recognition error
 - **THEN** VoicePen follows its existing empty-output or error path without inserting invented text, silently switching recognizers, or leaving the next dictation blocked
 
+### Requirement: Nemotron live dictation
+
+VoicePen SHALL extend incremental push-to-talk recognition and read-only overlay preview to warm Nemotron English by default.
+
+#### Scenario: Warm English dictation
+- **WHEN** Nemotron produces partial text during capture
+- **THEN** the overlay displays the latest draft and only the complete matching final result proceeds as English dictation
+
+#### Scenario: Blank or unavailable stream
+- **WHEN** Nemotron is cold or streaming returns blank text for accepted speech
+- **THEN** the complete recording remains available for batch transcription including normal short-command recovery
+
 ### Requirement: Status menu reflects current state automatically
 
 VoicePen SHALL refresh its menu bar status from the current app and dictation state after a state transition, without requiring the user to open the menu or waiting for another state change.

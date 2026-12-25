@@ -1,9 +1,17 @@
 import Foundation
 
-nonisolated struct TermNormalizer {
+nonisolated struct DictionaryPhraseResult: Equatable, Sendable {
+    let text: String
+    let replacementCount: Int
+}
+
+nonisolated struct TermNormalizer: Sendable {
+    typealias UsageRecorder = @Sendable ([String: Int]) -> Void
+    private let recordUsage: UsageRecorder?
     private let replacementRules: [ReplacementRule]
 
-    init(entries: [TermEntry]) {
+    init(entries: [TermEntry], recordUsage: UsageRecorder? = nil) {
+        self.recordUsage = recordUsage
         self.replacementRules =
             entries
             .sorted { lhs, rhs in
@@ -22,33 +30,43 @@ nonisolated struct TermNormalizer {
                         return $0.count > $1.count
                     }
                     .map { variant in
-                        ReplacementRule(canonical: entry.canonical, variant: variant)
+                        ReplacementRule(id: entry.id, canonical: entry.canonical, variant: variant)
                     }
             }
     }
 
     func normalize(_ rawText: String) throws -> String {
-        var normalized = rawText
+        try apply(to: rawText).text
+    }
 
+    func apply(to rawText: String) throws -> DictionaryPhraseResult {
+        var normalized = rawText
+        var hits: [String: Int] = [:]
         for rule in replacementRules {
             let regex = try rule.regex.get()
             let range = NSRange(normalized.startIndex..<normalized.endIndex, in: normalized)
-            normalized = regex.stringByReplacingMatches(
-                in: normalized,
-                options: [],
-                range: range,
-                withTemplate: rule.canonical
-            )
+            let matches = regex.matches(in: normalized, range: range)
+            guard !matches.isEmpty else { continue }
+            let updated = NSMutableString(string: normalized)
+            for match in matches.reversed() {
+                let replacement = regex.replacementString(for: match, in: normalized, offset: 0, template: rule.canonical)
+                guard updated.substring(with: match.range) != replacement else { continue }
+                updated.replaceCharacters(in: match.range, with: replacement)
+                hits[rule.id, default: 0] += 1
+            }
+            normalized = updated as String
         }
-
-        return normalized
+        if !hits.isEmpty { recordUsage?(hits) }
+        return DictionaryPhraseResult(text: normalized, replacementCount: hits.values.reduce(0, +))
     }
 
-    private struct ReplacementRule {
+    private struct ReplacementRule: Sendable {
+        let id: String
         let canonical: String
         let regex: Result<NSRegularExpression, Error>
 
-        init(canonical: String, variant: String) {
+        init(id: String, canonical: String, variant: String) {
+            self.id = id
             self.canonical = canonical
             let escaped = NSRegularExpression.escapedPattern(for: variant)
             let pattern = #"(?<![\p{L}\p{N}_])"# + escaped + #"(?![\p{L}\p{N}_])"#

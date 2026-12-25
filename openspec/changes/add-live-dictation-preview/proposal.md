@@ -7,7 +7,7 @@ During a long push-to-talk recording the level meter confirms sound but gives no
 ## What Changes
 
 - Enable live preview automatically for eligible GigaAM streams.
-- Show a short, read-only draft in the recording overlay as recognition advances. Keep the microphone level visible and measure duration from capture without showing a timer.
+- Show a short, read-only draft in the recording overlay as recognition advances. Keep the microphone level visible and measure duration from capture with elapsed time deferred until 30 seconds of capture.
 - Keep insertion, commands, history and cancellation on the existing final-result path.
 
 ## Capabilities

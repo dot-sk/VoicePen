@@ -120,6 +120,8 @@ final class DictationPipeline {
     private var activePreview: DictationPreview?
     private var previewTask: Task<Void, Never>?
 
+    func recordingLevel() -> Double { recorder.currentLevel() ?? 0 }
+
     func endPreview() {
         guard let preview = activePreview else { return }
         activePreview = nil
@@ -177,6 +179,7 @@ final class DictationPipeline {
             throw error
         }
 
+        guard !Task.isCancelled else { return }
         overlay.show(.recording)
         if activePreview === preview { displayPreview(preview) }
     }
@@ -190,11 +193,20 @@ final class DictationPipeline {
         shouldEnableDictationInputGainProvider = provider
     }
 
+    func discardRecording() async {
+        endPreview()
+        activeStream?.cancel()
+        activeStream = nil
+        await recorder.discardRecording()
+        await restoreInputGainIfNeeded()
+    }
+
     func stopAndProcess(
         archiveOwner: SavedAudioArchiveOwner? = nil,
         releasedAt: ContinuousClock.Instant? = nil
     ) async throws -> DictationPipelineResult {
         endPreview()
+        overlay.endCaptureClock()
         let releasedAt = releasedAt ?? now()
         do {
             let result = try await stopAndProcessRecording(archiveOwner: archiveOwner, releasedAt: releasedAt)
@@ -221,12 +233,8 @@ final class DictationPipeline {
         activeStream = nil
         defer { stream?.cancel() }
         let stopped = try await measure { try await recorder.stopRecording() }
-        guard let recording = stopped.value else {
-            overlay.hide(after: 0.1)
-            return DictationPipelineResult(rawText: "", finalText: "")
-        }
-
-        guard recording.duration >= minimumRecordingDuration else {
+        guard let recording = stopped.value, recording.duration >= minimumRecordingDuration else {
+            try Task.checkCancellation()
             overlay.hide(after: 0.1)
             return DictationPipelineResult(rawText: "", finalText: "")
         }
@@ -237,6 +245,7 @@ final class DictationPipeline {
             owner: archiveOwner
         )
 
+        try Task.checkCancellation()
         await overlay.update(.transcribing(stage: .loadingModel, progress: nil))
         let prepared = try await measure { try await transcriber.prepareDictation(audioURL: recording.url) }
         try Task.checkCancellation()
@@ -279,7 +288,9 @@ final class DictationPipeline {
             transcriptionAudioURL = measured.value
             timings.preprocessing = measured.elapsed
         } catch AudioPreprocessingError.noSpeechDetected {
-            overlay.hide(after: 0.1)
+            try Task.checkCancellation()
+            overlay.update(.noSpeech(microphone: recording.inputDeviceName))
+            overlay.hide(after: 3)
             return DictationPipelineResult(rawText: "", finalText: "", recording: nil)
         } catch {
             throw error
@@ -323,23 +334,26 @@ final class DictationPipeline {
                     if let result = try await stream.finish(
                         for: preparedTranscription.selectedModel, expectedSamples: recording.writtenFrameCount, language: language
                     ) {
-                        AppLogger.info("GigaAM streaming dictation completed")
-                        return result
+                        AppLogger.info("Native streaming dictation completed")
+                        return (result, true)
                     }
-                    AppLogger.info("GigaAM streaming dictation using batch fallback")
+                    AppLogger.info("Native streaming dictation using batch fallback")
                     try Task.checkCancellation()
                 }
-                return try await preparedTranscription.transcribe(
+                let batch = try await preparedTranscription.transcribe(
                     TranscriptionRequest(
                         audioURL: transcriptionAudioURL,
                         glossaryPrompt: glossary,
                         language: language
                     )
                 )
+                return (batch, false)
             }
-            transcriptionResult = measured.value
+            transcriptionResult = measured.value.0
+            timings.usedStreaming = measured.value.1
             timings.transcription = measured.elapsed
         } catch TranscriptionError.emptyResult {
+            try Task.checkCancellation()
             overlay.hide(after: 0.1)
             return DictationPipelineResult(rawText: "", finalText: "", recording: nil)
         }

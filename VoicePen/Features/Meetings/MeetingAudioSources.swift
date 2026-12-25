@@ -6,6 +6,7 @@ protocol MeetingAudioSourceClient: AnyObject {
     var source: MeetingSourceKind { get }
     var status: MeetingSourceHealth { get }
     var level: Double? { get }
+    var reading: (level: Double?, time: TimeInterval?) { get }
 
     var transcriptionChunks: [MeetingAudioChunk] { get }
     func waitUntilReady() async throws
@@ -15,6 +16,7 @@ protocol MeetingAudioSourceClient: AnyObject {
 }
 
 extension MeetingAudioSourceClient {
+    var reading: (level: Double?, time: TimeInterval?) { (level, nil) }
     var transcriptionChunks: [MeetingAudioChunk] { [] }
     func waitUntilReady() async throws {}
 }
@@ -36,11 +38,15 @@ final class CompositeMeetingRecordingClient: MeetingRecordingClient {
     }
 
     var sourceStatus: MeetingSourceStatus {
-        MeetingSourceStatus(
+        let microphone = microphoneSource.reading
+        let system = systemAudioSource.reading
+        return MeetingSourceStatus(
             microphone: microphoneSource.status,
             systemAudio: systemAudioSource.status,
-            microphoneLevel: microphoneSource.level,
-            systemAudioLevel: systemAudioSource.level
+            microphoneLevel: microphone.level,
+            systemAudioLevel: system.level,
+            microphoneSampleTime: microphone.time,
+            systemAudioSampleTime: system.time
         )
     }
 
@@ -151,6 +157,7 @@ nonisolated final class CoreAudioMicrophoneMeetingAudioSource: MeetingAudioSourc
     private let tempDirectory: URL
     private let fileManager: FileManager
     private let audioFileIO: MeetingAudioFileIO
+    private let streamProvider: @MainActor () -> MeetingCaptureStream?
     private let microphoneCapture: CoreAudioMicrophoneCapturing
     private let now: @Sendable () -> TimeInterval
     private let denoiserProvider: @MainActor () -> (any MicrophoneDenoising)?
@@ -170,12 +177,14 @@ nonisolated final class CoreAudioMicrophoneMeetingAudioSource: MeetingAudioSourc
         fileManager: FileManager = .default,
         audioFileIO: MeetingAudioFileIO = AVFoundationMeetingAudioFileIO(),
         microphoneCapture: CoreAudioMicrophoneCapturing = CoreAudioMicrophoneCapture(),
+        streamProvider: @escaping @MainActor () -> MeetingCaptureStream? = { nil },
         now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         denoiserProvider: @escaping @MainActor () -> (any MicrophoneDenoising)? = { nil }
     ) {
         self.tempDirectory = tempDirectory
         self.fileManager = fileManager
         self.audioFileIO = audioFileIO
+        self.streamProvider = streamProvider
         self.microphoneCapture = microphoneCapture
         self.now = now
         self.denoiserProvider = denoiserProvider
@@ -188,6 +197,7 @@ nonisolated final class CoreAudioMicrophoneMeetingAudioSource: MeetingAudioSourc
     }
 
     var level: Double? { meter.currentLevel() }
+    var reading: (level: Double?, time: TimeInterval?) { meter.reading }
 
     var transcriptionChunks: [MeetingAudioChunk] {
         lock.lock()
@@ -197,15 +207,16 @@ nonisolated final class CoreAudioMicrophoneMeetingAudioSource: MeetingAudioSourc
 
     func start(at offset: TimeInterval) async throws {
         let denoiser = denoiserProvider()
+        let stream = streamProvider()
         try Task.checkCancellation()
-        try await performOnWorker { try self.startCapture(at: offset, denoiser: denoiser) }
+        try await performOnWorker { try self.startCapture(at: offset, denoiser: denoiser, stream: stream) }
         if Task.isCancelled {
             try? await cancel()
             throw CancellationError()
         }
     }
 
-    private func startCapture(at offset: TimeInterval, denoiser: (any MicrophoneDenoising)?) throws {
+    private func startCapture(at offset: TimeInterval, denoiser: (any MicrophoneDenoising)?, stream: MeetingCaptureStream?) throws {
         lock.lock()
         let alreadyRecording = session != nil
         lock.unlock()
@@ -230,6 +241,12 @@ nonisolated final class CoreAudioMicrophoneMeetingAudioSource: MeetingAudioSourc
                 denoiser: processed == nil ? nil : denoiser,
                 meter: meter,
                 onProcessed: processed.map { sink in { @Sendable buffer in try sink.append(buffer) } },
+                dictationStream: stream,
+                onFirstSample: stream.map { target in
+                    { @Sendable time in
+                        target.begin(.microphone, at: offset + max(0, time - origin), url: processed?.outputURL ?? raw.outputURL)
+                    }
+                },
                 onRaw: { buffer in try raw.append(buffer) },
                 onFailure: { [weak self] in self?.markFailed() }, now: now
             )
@@ -387,6 +404,7 @@ final class CoreAudioSystemOutputSource: MeetingAudioSourceClient {
     private let tempDirectory: URL
     private let fileManager: FileManager
     private let settingsProvider: () -> MeetingSystemAudioSourceSettings
+    private let streamProvider: () -> MeetingCaptureStream?
     private let processResolver: MeetingSystemAudioProcessResolving
     private let audioFileIO: MeetingAudioFileIO
     private let queue = DispatchQueue(label: "voicepen.meeting.system-audio")
@@ -405,11 +423,13 @@ final class CoreAudioSystemOutputSource: MeetingAudioSourceClient {
         fileManager: FileManager = .default,
         settingsProvider: @escaping () -> MeetingSystemAudioSourceSettings = { .all },
         processResolver: MeetingSystemAudioProcessResolving = LiveMeetingSystemAudioProcessResolver(),
+        streamProvider: @escaping () -> MeetingCaptureStream? = { nil },
         audioFileIO: MeetingAudioFileIO = AVFoundationMeetingAudioFileIO()
     ) {
         self.tempDirectory = tempDirectory
         self.fileManager = fileManager
         self.settingsProvider = settingsProvider
+        self.streamProvider = streamProvider
         self.processResolver = processResolver
         self.audioFileIO = audioFileIO
         queue.setSpecific(key: queueKey, value: ())
@@ -421,6 +441,8 @@ final class CoreAudioSystemOutputSource: MeetingAudioSourceClient {
         }
         return sourceStatus
     }
+
+    var reading: (level: Double?, time: TimeInterval?) { currentSink?.reading ?? (nil, nil) }
 
     var level: Double? {
         currentSink?.level
@@ -485,7 +507,9 @@ final class CoreAudioSystemOutputSource: MeetingAudioSourceClient {
             format: format,
             audioFileIO: audioFileIO
         )
-        let inputHandler = CoreAudioTapInputHandler(sink: sink, format: format)
+        let stream = streamProvider()
+        stream?.begin(.systemAudio, at: offset, url: outputURL)
+        let inputHandler = CoreAudioTapInputHandler(sink: sink, format: format, stream: stream)
         var ioProcID: AudioDeviceIOProcID?
         let createStatus = AudioDeviceCreateIOProcIDWithBlock(&ioProcID, aggregateDevice.id, queue) { _, inputData, _, _, _ in
             inputHandler.append(inputData)
@@ -703,7 +727,10 @@ nonisolated private final class CoreAudioTapInputHandler: @unchecked Sendable {
     private let lock = NSLock()
     private var failed = false
 
-    init(sink: MeetingAudioBufferFileSink, format: AVAudioFormat) {
+    private let stream: MeetingCaptureStream?
+
+    init(sink: MeetingAudioBufferFileSink, format: AVAudioFormat, stream: MeetingCaptureStream?) {
+        self.stream = stream
         self.sink = sink
         self.format = format
     }
@@ -728,6 +755,7 @@ nonisolated private final class CoreAudioTapInputHandler: @unchecked Sendable {
 
         do {
             try sink.append(buffer)
+            stream?.appendSystem(buffer)
         } catch {
             lock.lock()
             failed = true

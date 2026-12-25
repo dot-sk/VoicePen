@@ -2,12 +2,21 @@
 
 ### Requirement: Unified push-to-talk recording feedback
 
-VoicePen SHALL present microphone activity and any available live text together in one stationary, read-only recording overlay without an elapsed-time display. The overlay SHALL stay on the display selected at the initial press while that display remains available.
+VoicePen SHALL present microphone activity and any available live text together in one stationary, read-only recording overlay with elapsed time deferred until 30 seconds of actual capture. The overlay SHALL stay on the display selected at the initial press while that display remains available.
 
 #### Scenario: Start with no caption
 - **WHEN** a valid press starts a recording attempt
 - **THEN** microphone feedback appears immediately without a timer or empty text panel and remains available through capture even if no live recognizer is ready
 - **AND** recording duration is still measured from actual capture
+
+#### Scenario: Delayed capture clock
+- **WHEN** actual recording reaches 30 seconds, including silence or a recording without streaming
+- **THEN** elapsed capture time appears at 00:30 and advances by whole seconds independently of caption revisions
+- **AND** preparation, processing and previous attempts contribute no time
+
+#### Scenario: Cancel a live attempt
+- **WHEN** Escape cancels startup or an active capture
+- **THEN** discard the draft and timer without insertion, collapse feedback or hide immediately with Reduce Motion, and prevent delayed dismissal from hiding a new attempt
 
 #### Scenario: First words, pause and withdrawal
 - **WHEN** readable text first arrives and the speaker pauses

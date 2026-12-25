@@ -2,7 +2,7 @@ import Foundation
 import SQLite3
 
 nonisolated enum DatabaseMigrator {
-    static let currentSchemaVersion = 13
+    static let currentSchemaVersion = 14
 
     private static let migrations: [DatabaseMigration] = [
         DatabaseMigration(
@@ -198,6 +198,20 @@ nonisolated enum DatabaseMigrator {
             version: 13,
             name: "Add dictation word review hints",
             statements: ["ALTER TABLE voice_history ADD COLUMN word_confidence BLOB;"]
+        ),
+        DatabaseMigration(
+            version: 14,
+            name: "Track local dictionary replacement usage",
+            statements: [
+                """
+                CREATE TABLE dictionary_rule_usage (
+                    rule_id TEXT PRIMARY KEY NOT NULL,
+                    observed_since REAL NOT NULL,
+                    replacement_count INTEGER NOT NULL DEFAULT 0,
+                    last_used REAL
+                );
+                """
+            ]
         )
     ]
 

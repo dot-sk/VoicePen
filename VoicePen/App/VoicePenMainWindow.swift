@@ -6,6 +6,18 @@ struct VoicePenMainWindow: View {
     @ObservedObject var controller: AppController
     @Environment(\.colorScheme) private var colorScheme
     @State private var selectedSection: VoicePenSettingsSection? = .general
+    @State private var lastRequest: UUID?
+    @State private var gaze = ListikGaze()
+
+    private var mascot: String {
+        if controller.isDictationTranscribing { return "ListikProcessing" }
+        switch controller.appState {
+        case .error: return "ListikError"
+        case .downloadingModel, .preparingModel: return "ListikLoading"
+        case .meetingProcessing: return "ListikProcessing"
+        default: return "Listik"
+        }
+    }
 
     private var sidebarSectionGroups: MainWindowSidebarSectionGroups {
         MainWindowSidebarSectionGroups.make(
@@ -17,6 +29,10 @@ struct VoicePenMainWindow: View {
         VoicePenTheme.resolve(colorScheme)
     }
 
+    private var showsTranscript: Bool {
+        selectedSection == .history || (selectedSection == .meetings && controller.meetingHistoryStore != nil)
+    }
+
     var body: some View {
         ZStack(alignment: .leading) {
             theme.background
@@ -26,11 +42,17 @@ struct VoicePenMainWindow: View {
                 VoicePenGlassSidebar(
                     selectedSection: $selectedSection,
                     sectionGroups: sidebarSectionGroups,
-                    systemImage: sidebarSystemImage(for:)
+                    mascot: mascot,
+                    gaze: gaze,
+                    controller: controller
                 )
                 .frame(width: MainWindowGlassSidebarMetrics.columnWidth)
 
-                Group {
+                VStack(spacing: 0) {
+                    if !showsTranscript {
+                        sectionHeader
+                        Divider()
+                    }
                     if let selectedSection {
                         detailView(for: selectedSection)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -43,13 +65,17 @@ struct VoicePenMainWindow: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .topTrailing) {
+                    MeetingCaptureIndicator(presenter: controller.meetingStore.indicator)
+                        .padding(.trailing, showsTranscript ? 16 : 22)
+                        .padding(.top, showsTranscript ? 12 : 6)
+                }
+                .ignoresSafeArea(.container, edges: showsTranscript ? .top : [])
             }
         }
         .environment(\.voicePenTheme, theme)
         .tint(theme.blue)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            MeetingRecordingPanel(controller: controller)
-        }
+        .voicePenCommandPalette(controller: controller, selectedSection: $selectedSection)
         .background {
             SidebarNavigationShortcutMonitor(selectSection: { section in
                 selectedSection = section
@@ -59,7 +85,9 @@ struct VoicePenMainWindow: View {
             MeetingRecordingShortcutMonitor(toggleRecording: toggleMeetingRecording)
                 .frame(width: 0, height: 0)
         }
+        .onContinuousHover(perform: gaze.track)
         .onAppear {
+            selectedSection = sidebarSectionGroups.restoring(selectedSection)
             applyNavigationRequest(controller.mainWindowNavigationRequest)
         }
         .onChange(of: controller.mainWindowNavigationRequest) { _, request in
@@ -68,17 +96,39 @@ struct VoicePenMainWindow: View {
         .frame(minWidth: 920, minHeight: 560)
     }
 
-    private func applyNavigationRequest(_ request: MainWindowNavigationRequest?) {
-        guard request?.destination == .meetings else { return }
-        selectedSection = .meetings
+    private var sectionHeader: some View {
+        HStack(spacing: 12) {
+            Text(selectedSection?.title ?? "VoicePen")
+                .font(.system(size: 21, weight: .semibold))
+                .tracking(-0.5)
+            Spacer()
+            if controller.appState.isMeetingCaptureActive {
+                if !controller.isModelInstalled {
+                    Text("Download \(controller.selectedModel.displayName) after recording to transcribe.")
+                        .foregroundStyle(.orange)
+                        .font(.caption)
+                }
+                Color.clear.frame(width: 144)
+            } else if let processing = MeetingProcessingControl(controller: controller) {
+                processing
+            } else if selectedSection != .meetings {
+                RecordMeetingButton(enabled: controller.canStartMeetingRecording) { controller.startMeetingRecording() }
+            }
+        }
+        .frame(height: 40)
+        .padding(.horizontal, 22)
+        .padding(.vertical, 6)
     }
 
-    private func sidebarSystemImage(for section: VoicePenSettingsSection) -> String {
-        MainWindowSidebarNavigation.systemImage(
-            for: section,
-            showsMeetingRecordingPanel: controller.appState.showsMeetingRecordingPanel,
-            meetingRecordingSystemImage: controller.menuBarSystemImage
-        )
+    private func applyNavigationRequest(_ request: MainWindowNavigationRequest?) {
+        guard let request, lastRequest != request.id else { return }
+        lastRequest = request.id
+        switch request.destination {
+        case .meetings: selectedSection = .meetings
+        case .history: selectedSection = .history
+        case .models: selectedSection = .model
+        case .settings: selectedSection = .config
+        }
     }
 
     @ViewBuilder
@@ -112,11 +162,6 @@ struct VoicePenMainWindow: View {
             }
         case .history:
             HistoryView(controller: controller, historyStore: controller.historyStore)
-        case .about:
-            AboutView(
-                controller: controller,
-                historyStore: controller.historyStore
-            )
         }
     }
 
@@ -212,13 +257,99 @@ private struct SidebarNavigationShortcutMonitor: NSViewRepresentable {
     }
 }
 
+@Observable @MainActor
+private final class ListikGaze {
+    var direction = CGPoint.zero
+
+    func track(_ phase: HoverPhase) {
+        var next = CGPoint.zero
+        if case let .active(point) = phase {
+            let dx = point.x - MainWindowGlassSidebarMetrics.columnWidth / 2
+            let mascotTop = MainWindowGlassSidebarMetrics.islandInset + MainWindowGlassSidebarMetrics.mascotTopPadding
+            let dy = point.y - mascotTop - MainWindowGlassSidebarMetrics.mascotSize / 2
+            let distance = max(24, hypot(dx, dy))
+            next = CGPoint(x: (dx / distance).rounded(), y: (dy / distance).rounded())
+        }
+        if next != direction { direction = next }
+    }
+}
+
+private struct SidebarListik: View {
+    let pose: String
+    let gaze: ListikGaze
+    let controller: AppController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appearsActive) private var active
+    @State private var blink = false
+    @State private var nod = false
+
+    var body: some View {
+        Group {
+            if controller.isDictationRecording && !reduceMotion {
+                TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+                    artwork.offset(y: -min(2, (controller.recordingLevel() * 4).rounded()))
+                }
+            } else {
+                artwork
+            }
+        }
+        .offset(y: nod && !reduceMotion ? 2 : 0)
+        .onChange(of: controller.insertionFeedbackID) { _, _ in
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 0.12).repeatCount(2, autoreverses: true)) {
+                nod = true
+            } completion: {
+                nod = false
+            }
+        }
+        .task(id: active && !reduceMotion && pose == "Listik") {
+            blink = false
+            guard active && !reduceMotion && pose == "Listik" else { return }
+            do {
+                while !Task.isCancelled {
+                    try await Task.sleep(for: .seconds(5))
+                    blink = true
+                    try await Task.sleep(for: .milliseconds(130))
+                    blink = false
+                }
+            } catch { blink = false }
+        }
+    }
+
+    private var artwork: some View {
+        Image(pose).resizable().interpolation(.none)
+            .frame(width: MainWindowGlassSidebarMetrics.mascotSize, height: MainWindowGlassSidebarMetrics.mascotSize)
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+            .overlay {
+                if pose == "Listik" && !reduceMotion && (blink || gaze.direction != .zero) {
+                    let direction = gaze.direction
+                    Canvas { context, _ in
+                        for x: CGFloat in [10, 19] {
+                            let paper = Color(red: 0.99, green: 0.97, blue: 0.9)
+                            let ink = Color(red: 0.11, green: 0.1, blue: 0.13)
+                            context.fill(Path(CGRect(x: x, y: 12, width: 5, height: 6)), with: .color(paper))
+                            let eye = CGRect(x: x + direction.x, y: blink ? 15 : 12 + direction.y, width: 4, height: blink ? 1 : 5)
+                            context.fill(Path(eye), with: .color(ink))
+                            if !blink {
+                                context.fill(Path(CGRect(x: eye.minX + 1, y: eye.minY + 1, width: 1, height: 1.5)), with: .color(paper))
+                            }
+                        }
+                    }
+                }
+            }
+    }
+}
+
 private struct VoicePenGlassSidebar: View {
     @Environment(\.voicePenTheme) private var theme
     @Binding var selectedSection: VoicePenSettingsSection?
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var hoveredSection: VoicePenSettingsSection?
 
     let sectionGroups: MainWindowSidebarSectionGroups
-    let systemImage: (VoicePenSettingsSection) -> String
+    let mascot: String
+    let gaze: ListikGaze
+    @ObservedObject var controller: AppController
 
     private var islandShape: RoundedRectangle {
         RoundedRectangle(
@@ -228,64 +359,48 @@ private struct VoicePenGlassSidebar: View {
     }
 
     var body: some View {
-        GeometryReader { proxy in
-            ZStack(alignment: .topLeading) {
-                glassBackground
-                    .allowsHitTesting(false)
-
-                VStack(spacing: 0) {
-                    VStack(spacing: MainWindowGlassSidebarMetrics.iconSpacing) {
-                        sidebarButtons(sectionGroups.primary)
-                        sidebarButtons(sectionGroups.settings)
-                    }
-                    .padding(.top, MainWindowGlassSidebarMetrics.topPadding(for: proxy.safeAreaInsets.top))
-
-                    Spacer(minLength: 0)
-
-                    VStack(spacing: MainWindowGlassSidebarMetrics.iconSpacing) {
-                        sidebarDivider
-                        sidebarButtons(sectionGroups.bottom)
-                    }
-                    .padding(.bottom, MainWindowGlassSidebarMetrics.verticalPadding)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.horizontal, MainWindowGlassSidebarMetrics.horizontalPadding)
+        VStack(spacing: 0) {
+            Button(action: ListikAboutView.show) {
+                SidebarListik(pose: mascot, gaze: gaze, controller: controller)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipShape(islandShape)
-            .overlay {
-                islandShape
-                    .stroke(theme.border, lineWidth: 1)
+            .buttonStyle(.plain)
+            .accessibilityLabel("About VoicePen")
+            .help("About VoicePen")
+            .padding(.top, MainWindowGlassSidebarMetrics.mascotTopPadding)
+            .padding(.bottom, MainWindowGlassSidebarMetrics.mascotBottomPadding)
+
+            VStack(spacing: MainWindowGlassSidebarMetrics.iconSpacing) {
+                sidebarButtons(sectionGroups.primary)
+                sidebarButtons(sectionGroups.settings)
             }
-            .shadow(color: theme.cardShadow, radius: 10, x: 0, y: 4)
-            .padding(.leading, MainWindowGlassSidebarMetrics.islandLeadingInset)
-            .padding(.top, MainWindowGlassSidebarMetrics.islandTopInset)
-            .padding(.bottom, MainWindowGlassSidebarMetrics.islandBottomInset)
-            .padding(.trailing, MainWindowGlassSidebarMetrics.islandTrailingGap)
+
+            Spacer(minLength: MainWindowGlassSidebarMetrics.iconSpacing)
+            sidebarButtons(sectionGroups.bottom)
+                .padding(.bottom, MainWindowGlassSidebarMetrics.bottomPadding)
         }
-        .frame(maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { glassBackground.allowsHitTesting(false) }
+        .clipShape(islandShape)
+        .overlay {
+            islandShape.strokeBorder(theme.border, lineWidth: 1)
+        }
+        .padding(MainWindowGlassSidebarMetrics.islandInset)
         .ignoresSafeArea(edges: .top)
     }
 
+    @ViewBuilder
     private var glassBackground: some View {
-        ZStack {
+        if reduceTransparency {
+            theme.background
+        } else if #available(macOS 26, *) {
+            Color.clear.glassEffect(.regular, in: islandShape)
+        } else {
             MainWindowGlassSidebarBackground(
                 material: MainWindowGlassSidebarMetrics.material,
                 cornerRadius: MainWindowGlassSidebarMetrics.cornerRadius
             )
-
-            theme.heroBackground
-                .opacity(theme.isDark ? 0.42 : 0.28)
+            .overlay { theme.heroBackground.opacity(theme.isDark ? 0.42 : 0.28) }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var sidebarDivider: some View {
-        Rectangle()
-            .fill(theme.border)
-            .frame(height: 1)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
     }
 
     @ViewBuilder
@@ -293,7 +408,11 @@ private struct VoicePenGlassSidebar: View {
         ForEach(sections) { section in
             VoicePenIconSidebarButton(
                 section: section,
-                systemImage: systemImage(section),
+                meetingStatus: MainWindowSidebarNavigation.meetingStatusImage(
+                    for: section,
+                    showsMeetingRecordingPanel: controller.appState.showsMeetingRecordingPanel,
+                    meetingRecordingSystemImage: controller.menuBarSystemImage
+                ),
                 isSelected: selectedSection == section,
                 isHovered: hoveredSection == section,
                 theme: theme
@@ -303,77 +422,48 @@ private struct VoicePenGlassSidebar: View {
             .onHover { isHovered in
                 hoveredSection = isHovered ? section : nil
             }
+            .padding(.top, section == .general ? MainWindowGlassSidebarMetrics.activityTopPadding : 0)
         }
     }
 }
 
 private struct VoicePenIconSidebarButton: View {
     let section: VoicePenSettingsSection
-    let systemImage: String
+    let meetingStatus: String?
     let isSelected: Bool
     let isHovered: Bool
     let theme: VoicePenTheme
     let action: () -> Void
 
+    private var icon: Image {
+        if let meetingStatus { return Image(systemName: meetingStatus) }
+        return switch section {
+        case .meetings: Image(.sidebarMeetings)
+        case .history: Image(.sidebarDictations)
+        case .general: Image(.sidebarActivity)
+        case .dictionary: Image(.sidebarDictionary)
+        case .model: Image(.sidebarModels)
+        case .config: Image(.sidebarSettings)
+        case .modes: Image(systemName: "terminal")
+        }
+    }
+
     var body: some View {
         Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(iconColor)
-                .frame(width: 24, height: 24)
-                .frame(width: 44, height: 38)
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            icon
+                .renderingMode(.template)
+                .font(.system(size: 16, weight: .regular))
+                .foregroundStyle(theme.textPrimary)
+                .frame(width: MainWindowGlassSidebarMetrics.buttonSize, height: MainWindowGlassSidebarMetrics.buttonSize)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help(section.title)
-        .accessibilityLabel(section.title)
+        .help(section.navigationHelp)
+        .accessibilityLabel(section.navigationHelp)
         .accessibilityValue(isSelected ? "Selected" : "")
         .background {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(backgroundFill)
+            Circle().fill(theme.textPrimary.opacity(isSelected ? 0.1 : isHovered ? 0.05 : 0))
         }
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(borderFill, lineWidth: isSelected || isHovered ? 1 : 0)
-        }
-    }
-
-    private var iconColor: Color {
-        if isSelected {
-            return theme.blue
-        }
-        if isHovered {
-            return theme.textPrimary
-        }
-        return theme.textSecondary
-    }
-
-    private var backgroundFill: LinearGradient {
-        if isSelected {
-            return theme.glassFill(tint: theme.blue)
-        }
-        if isHovered {
-            return theme.glassFill(tint: theme.textSecondary)
-        }
-        return LinearGradient(
-            colors: [.clear, .clear],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-    }
-
-    private var borderFill: LinearGradient {
-        if isSelected {
-            return theme.glassStroke(tint: theme.blue)
-        }
-        if isHovered {
-            return theme.glassStroke(tint: theme.textSecondary)
-        }
-        return LinearGradient(
-            colors: [.clear, .clear],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
     }
 }
 
@@ -448,18 +538,20 @@ private struct DictionaryEditorView: View {
                     }
 
                     if dictionaryStore.entries.isEmpty {
-                        ContentUnavailableView(
-                            "No dictionary terms",
-                            systemImage: "text.book.closed",
-                            description: Text("Add terms or import a CSV file.")
-                        )
+                        ContentUnavailableView {
+                            Image("ListikDictionary").resizable().frame(width: 72, height: 72)
+                            Text("No dictionary terms")
+                        } description: {
+                            Text("Add terms or import a CSV file.")
+                        }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if filteredEntries.isEmpty {
-                        ContentUnavailableView(
-                            "No matching terms",
-                            systemImage: "magnifyingglass",
-                            description: Text("Try another search.")
-                        )
+                        ContentUnavailableView {
+                            Image("ListikSearch").resizable().frame(width: 72, height: 72)
+                            Text("No matching terms")
+                        } description: {
+                            Text("Try another search.")
+                        }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         List(selection: $selectedID) {
@@ -473,6 +565,7 @@ private struct DictionaryEditorView: View {
                                         .font(.system(size: 11))
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
+                                    DictionaryRuleUsageView(store: dictionaryStore, id: entry.id)
                                 }
                                 .tag(entry.id)
                             }
@@ -499,6 +592,8 @@ private struct DictionaryEditorView: View {
                     } footer: {
                         Text("Use one value per line. These are all forms VoicePen should replace with the canonical term.")
                     }
+
+                    DictionaryPhraseTestView(store: dictionaryStore)
 
                     Section {
                         VStack(alignment: .leading, spacing: 8) {
@@ -1079,73 +1174,42 @@ private struct TermEntryDraft: Equatable {
     }
 }
 
-private struct MeetingRecordingPanel: View {
-    @ObservedObject var controller: AppController
-    @Environment(\.voicePenTheme) private var theme
+struct MeetingProcessingControl: View {
+    private let elapsed: TimeInterval
+    private let progress: MeetingProcessingProgress?
+    private let hasModel: Bool
+    private let cancel: () -> Void
 
-    var body: some View {
-        if showsPanel {
-            HStack(spacing: 16) {
-                HStack(spacing: 8) {
-                    if controller.appState == .meetingRecording {
-                        RecordingPulseDot()
-                    }
-
-                    Label(formatDuration(controller.meetingElapsedTime), systemImage: "record.circle.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .monospacedDigit()
-                }
-
-                if controller.appState == .meetingRecording {
-                    Label(meetingLimitText, systemImage: "timer")
-                }
-
-                if controller.appState == .meetingProcessing {
-                    if let progress = controller.meetingProcessingProgress,
-                        showsDeterminateProgress(progress)
-                    {
-                        ProgressView(value: progress.fraction, total: 1.0)
-                            .controlSize(.small)
-                            .frame(width: 72)
-                        Label(progressLabel(for: progress), systemImage: "waveform")
-                    } else {
-                        ProgressView()
-                            .controlSize(.small)
-                        Label("Processing Transcript", systemImage: "waveform")
-                    }
-                    Button(role: .cancel) {
-                        controller.cancelMeetingProcessing()
-                    } label: {
-                        Image(systemName: "xmark.circle")
-                            .frame(width: 22, height: 22)
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Cancel Meeting Processing")
-                    .accessibilityLabel("Cancel Meeting Processing")
-                    .pointingHandCursor()
-                } else {
-                    Label(controller.meetingSourceStatus.microphone.title, systemImage: "mic")
-                    Label(controller.meetingSourceStatus.systemAudio.title, systemImage: "waveform")
-                }
-
-                Spacer()
-            }
-            .font(.system(size: 12))
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity)
-            .foregroundStyle(theme.textSecondary)
-            .background(theme.surfaceElevated)
-            .overlay(alignment: .top) {
-                Rectangle()
-                    .fill(theme.border)
-                    .frame(height: 1)
-            }
-        }
+    init?(controller: AppController) {
+        guard controller.appState == .meetingProcessing else { return nil }
+        elapsed = controller.meetingElapsedTime
+        progress = controller.meetingProcessingProgress
+        hasModel = controller.isModelInstalled
+        cancel = { controller.cancelMeetingProcessing() }
     }
 
-    private var showsPanel: Bool {
-        controller.appState.showsMeetingRecordingPanel
+    var body: some View {
+        HStack(spacing: 10) {
+            if let progress, showsDeterminateProgress(progress) {
+                ProgressView(value: progress.fraction)
+                    .progressViewStyle(.circular)
+                    .controlSize(.small)
+                Text(progressLabel(for: progress))
+            } else {
+                ProgressView().controlSize(.small)
+                Text(hasModel ? "Processing transcript" : "Saving recording")
+            }
+            Text(MeetingDurationFormatter.recordingText(elapsed))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            Button(role: .cancel, action: cancel) {
+                Label("Cancel Meeting Processing", systemImage: "xmark")
+                    .labelStyle(.iconOnly)
+            }
+            .transcriptGlassButton()
+            .help("Cancel Meeting Processing")
+        }
+        .font(.system(size: 13, weight: .medium))
     }
 
     private func showsDeterminateProgress(_ progress: MeetingProcessingProgress) -> Bool {
@@ -1161,40 +1225,6 @@ private struct MeetingRecordingPanel: View {
         case .finishing:
             return "Finishing \(progress.percent)%"
         }
-    }
-
-    private func formatDuration(_ duration: TimeInterval) -> String {
-        let totalSeconds = max(0, Int(duration.rounded()))
-        let hours = totalSeconds / 3600
-        let minutes = (totalSeconds % 3600) / 60
-        let seconds = totalSeconds % 60
-        if hours > 0 {
-            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
-        }
-        return String(format: "%02d:%02d", minutes, seconds)
-    }
-
-    private var meetingLimitText: String {
-        let minutes = Int((VoicePenConfig.meetingMaximumRecordingDuration / 60).rounded())
-        return "Limit \(minutes) min"
-    }
-}
-
-private struct RecordingPulseDot: View {
-    @Environment(\.voicePenTheme) private var theme
-    @State private var isDimmed = false
-
-    var body: some View {
-        Circle()
-            .fill(theme.red)
-            .frame(width: 8, height: 8)
-            .opacity(isDimmed ? 0.35 : 1)
-            .scaleEffect(isDimmed ? 0.75 : 1.1)
-            .animation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true), value: isDimmed)
-            .onAppear {
-                isDimmed = true
-            }
-            .accessibilityHidden(true)
     }
 }
 
@@ -1307,5 +1337,48 @@ private struct PointingHandCursorModifier: ViewModifier {
                 NSCursor.pop()
                 isHovering = false
             }
+    }
+}
+
+struct ListikAboutView: View {
+    private static let artwork = ["Listik", "ListikDictionary", "ListikSearch", "ListikLoading", "ListikProcessing", "ListikError", "ListikSleep"]
+    @State private var pose = 0
+
+    static func show() {
+        let identifier = NSUserInterfaceItemIdentifier("VoicePenAbout")
+        if let window = NSApp.windows.first(where: { $0.identifier == identifier }) {
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        let window = NSWindow(contentViewController: NSHostingController(rootView: ListikAboutView()))
+        window.isReleasedWhenClosed = false
+        window.identifier = identifier
+        window.title = "About VoicePen"
+        window.styleMask = [.titled, .closable]
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Button {
+                pose = (pose + 1) % Self.artwork.count
+            } label: {
+                Image(Self.artwork[pose])
+                    .resizable()
+                    .interpolation(.none)
+                    .frame(width: 128, height: 128)
+                    .clipShape(RoundedRectangle(cornerRadius: 28))
+            }
+            .buttonStyle(.plain)
+            .help("Next pose")
+            .accessibilityLabel("Listik, next pose")
+            Text("VoicePen").font(.title.bold())
+            if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                Text("Version \(version)").foregroundStyle(.secondary)
+            }
+        }
+        .padding(32)
+        .frame(width: 320)
     }
 }

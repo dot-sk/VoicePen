@@ -4,6 +4,7 @@ nonisolated struct VoicePipelineTimings: Codable, Equatable, Sendable {
     var recording: TimeInterval?
     var preprocessing: TimeInterval?
     var transcription: TimeInterval?
+    var usedStreaming: Bool?
     var normalization: TimeInterval?
     var insertion: TimeInterval?
     var recordingFinalization: TimeInterval?

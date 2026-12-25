@@ -35,6 +35,7 @@ nonisolated enum TranscribeNativeContext {
             let native = try TranscribeNativeModel(path: path, expected: model)
             return TranscribeLoadedContext(
                 beginStream: { try native.beginStream(token: $0) },
+                beginMeetingStream: { token in try MeetingDecoder { try native.beginStream(token: token, includeTimestamps: true) } },
                 transcribe: { samples, token, includeTimestamps in
                     try native.transcribe(samples: samples, token: token, includeTimestamps: includeTimestamps)
                 }
@@ -107,13 +108,13 @@ nonisolated enum TranscribeNativeContext {
             return session
         }
 
-        func beginStream(token: NativeAbortToken) throws -> any NativeDictationSession {
-            guard profile == .gigaAM else { throw TranscribeError.incompatibleModel }
+        func beginStream(token: NativeAbortToken, includeTimestamps: Bool = false) throws -> any NativeDictationSession {
+            guard !includeTimestamps || profile.capabilities.timestamps else { throw TranscribeError.incompatibleModel }
             let session = try makeSession(token: token)
-            let stream = Stream(owner: self, session: session, token: token)
+            let stream = Stream(owner: self, session: session, token: token, includeTimestamps: includeTimestamps)
             var run = transcribe_run_params()
             transcribe_run_params_init(&run)
-            run.timestamps = TRANSCRIBE_TIMESTAMPS_NONE
+            run.timestamps = includeTimestamps ? TRANSCRIBE_TIMESTAMPS_TOKEN : TRANSCRIBE_TIMESTAMPS_NONE
             var params = transcribe_stream_params()
             transcribe_stream_params_init(&params)
             try Self.check(transcribe_stream_begin(session, &run, &params))
@@ -125,9 +126,11 @@ nonisolated enum TranscribeNativeContext {
             let owner: TranscribeNativeModel
             let session: OpaquePointer
             let token: NativeAbortToken
+            let includeTimestamps: Bool
             var sampleCount = 0
 
-            init(owner: TranscribeNativeModel, session: OpaquePointer, token: NativeAbortToken) {
+            init(owner: TranscribeNativeModel, session: OpaquePointer, token: NativeAbortToken, includeTimestamps: Bool) {
+                self.includeTimestamps = includeTimestamps
                 self.owner = owner
                 self.session = session
                 self.token = token
@@ -176,7 +179,11 @@ nonisolated enum TranscribeNativeContext {
             func finish() throws -> TranscriptionClientResult {
                 guard !token.isCanceled else { throw CancellationError() }
                 try TranscribeNativeModel.check(transcribe_stream_finalize(session, nil))
-                return try owner.result(session, sampleCount: sampleCount, includeTimestamps: false)
+                let result = try owner.result(session, sampleCount: sampleCount, includeTimestamps: includeTimestamps)
+                if includeTimestamps && !result.text.isEmpty && result.segments.isEmpty {
+                    throw TranscribeError.incompleteOutput
+                }
+                return result
             }
         }
 

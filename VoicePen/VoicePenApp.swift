@@ -6,6 +6,9 @@ import Foundation
 @MainActor
 final class VoicePenAppDelegate: NSObject, NSApplicationDelegate {
     static func main() {
+        if CommandLine.arguments.dropFirst().first == "--cli" {
+            exit(AgentCLI.run(Array(CommandLine.arguments.dropFirst(2))))
+        }
         let app = NSApplication.shared
         let delegate = VoicePenAppDelegate()
         app.delegate = delegate
@@ -51,8 +54,24 @@ final class VoicePenAppDelegate: NSObject, NSApplicationDelegate {
             }
         )
 
+        if !Self.isRunningTests {
+            controller.quickHistory.install()
+            let service = AgentService(controller: controller)
+            do {
+                try AgentTransport.start { request in await service.handle(request) }
+            } catch {
+                AppLogger.error("Local agent service unavailable")
+            }
+        }
         statusItemController.installStatusItemIfNeeded()
         mainWindowController.show()
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls where AgentLinks.open(url, controller: controller) {
+            openVoicePenWindow()
+            break
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -82,6 +101,7 @@ final class VoicePenAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func configureMeetingRecordingReminderClickAction() {
+        controller.openMeetingWindow = { [weak self] in self?.openVoicePenWindow() }
         controller.setMeetingRecordingReminderClickAction { [weak self] in
             self?.controller.requestMainWindowNavigation(.meetings)
             self?.openVoicePenWindow()
@@ -99,13 +119,14 @@ final class VoicePenStatusItemController: NSObject, NSMenuDelegate {
     private let menu: NSMenu
     private(set) var state: VoicePenStatusMenuModel
     private var statusItem: NSStatusItem?
+    private let statusIcon = ListikStatusIcon()
     private var cancellables: Set<AnyCancellable> = []
     private var openMainWindow: () -> Void = {}
     private var checkForUpdates: () -> Void = {}
 
-    init(controller: AppController) {
+    init(controller: AppController, menu: NSMenu = NSMenu(title: "VoicePen")) {
         self.controller = controller
-        self.menu = NSMenu(title: "VoicePen")
+        self.menu = menu
         self.state = Self.makeStatusMenuModel(controller: controller)
 
         super.init()
@@ -142,10 +163,6 @@ final class VoicePenStatusItemController: NSObject, NSMenuDelegate {
         menu.delegate = self
         statusItem.isVisible = true
         statusItem.menu = menu
-
-        if let button = statusItem.button {
-            button.toolTip = "VoicePen"
-        }
     }
 
     private func observeState() {
@@ -174,8 +191,9 @@ final class VoicePenStatusItemController: NSObject, NSMenuDelegate {
         guard nextState != state else {
             return
         }
+        let statusChanged = nextState.status != state.status
         state = nextState
-        updateStatusItemIcon()
+        if statusChanged { updateStatusItemIcon() }
     }
 
     private static func makeStatusMenuModel(controller: AppController) -> VoicePenStatusMenuModel {
@@ -205,21 +223,7 @@ final class VoicePenStatusItemController: NSObject, NSMenuDelegate {
             return
         }
 
-        let image = makeTemplateStatusImage(
-            systemSymbolName: state.menuBarSystemImage,
-            accessibilityDescription: "VoicePen"
-        )
-        button.image = image
-        button.contentTintColor = state.usesMeetingRecordingTint ? .systemRed : nil
-    }
-
-    private func makeTemplateStatusImage(
-        systemSymbolName: String,
-        accessibilityDescription: String
-    ) -> NSImage? {
-        let image = NSImage(systemSymbolName: systemSymbolName, accessibilityDescription: accessibilityDescription)
-        image?.isTemplate = true
-        return image
+        statusIcon.apply(state.status, to: button)
     }
 
     private func rebuildMenu() {
@@ -245,7 +249,14 @@ final class VoicePenStatusItemController: NSObject, NSMenuDelegate {
             }
 
             if state.showsStopMeetingRecording {
-                addMenuItem(title: "Stop Meeting Recording", action: #selector(stopMeetingRecording(_:)))
+                let elapsed = MeetingDurationFormatter.recordingText(controller.meetingElapsedTime)
+                menu.addItem(withTitle: "Recording · \(elapsed)", action: nil, keyEquivalent: "").isEnabled = false
+                let promptID = controller.meetingStore.quietPrompt?.id
+                if let promptID {
+                    addMenuItem(title: "Keep Recording", action: #selector(keepMeetingRecording(_:))).representedObject = promptID
+                }
+                addMenuItem(title: "Stop Meeting Recording", action: #selector(stopMeetingRecording(_:))).representedObject =
+                    promptID ?? controller.meetingStore.indicator.capture?.id
                 addMenuItem(title: "Cancel Meeting Recording", action: #selector(cancelMeetingRecording(_:)))
             }
         }
@@ -312,12 +323,25 @@ final class VoicePenStatusItemController: NSObject, NSMenuDelegate {
         controller.cancelTranscription()
     }
 
-    @objc private func startMeetingRecording(_ sender: NSMenuItem) {
-        controller.startMeetingRecording()
+    @objc func startMeetingRecording(_ sender: NSMenuItem) {
+        controller.startMeetingRecording(fromMenu: true)
+    }
+
+    @objc func keepMeetingRecording(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        controller.meetingStore.respond(to: id, action: .keepRecording)
     }
 
     @objc private func stopMeetingRecording(_ sender: NSMenuItem) {
-        controller.stopMeetingRecording()
+        if let id = sender.representedObject as? UUID {
+            if id == controller.meetingStore.quietPrompt?.id {
+                controller.meetingStore.respond(to: id, action: .stop)
+            } else {
+                controller.meetingStore.respondToIndicator(id: id, action: .stop)
+            }
+        } else {
+            controller.stopMeetingRecording()
+        }
     }
 
     @objc private func cancelMeetingRecording(_ sender: NSMenuItem) {

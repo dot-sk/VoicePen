@@ -22,6 +22,12 @@ struct VoicePenTheme {
     let red: Color
     let cardShadow: Color
 
+    var actionFill: Color { Color(red: 0.13, green: 0.416, blue: 0.80) }
+
+    var activityWaiting: Color {
+        isDark ? Color(red: 0.41, green: 0.86, blue: 0.75) : Color(red: 0.075, green: 0.45, blue: 0.365)
+    }
+
     var gridLine: Color {
         isDark ? Color.white.opacity(0.10) : Color(red: 0.18, green: 0.22, blue: 0.30).opacity(0.08)
     }
@@ -112,15 +118,15 @@ struct VoicePenTheme {
         if colorScheme == .dark {
             return VoicePenTheme(
                 isDark: true,
-                background: Color(red: 0.03, green: 0.05, blue: 0.08),
-                surface: Color(red: 0.05, green: 0.08, blue: 0.12),
-                surfaceElevated: Color(red: 0.07, green: 0.10, blue: 0.15),
+                background: Color(red: 0.094, green: 0.094, blue: 0.098),
+                surface: Color(red: 0.133, green: 0.133, blue: 0.141),
+                surfaceElevated: Color(red: 0.166, green: 0.166, blue: 0.175),
                 border: Color.white.opacity(0.12),
                 borderStrong: Color(red: 0.34, green: 0.45, blue: 1.00).opacity(0.34),
                 textPrimary: Color.white.opacity(0.96),
                 textSecondary: Color.white.opacity(0.66),
-                textTertiary: Color.white.opacity(0.42),
-                blue: Color(red: 0.28, green: 0.43, blue: 1.00),
+                textTertiary: Color.white.opacity(0.57),
+                blue: Color(red: 0.47, green: 0.70, blue: 1.00),
                 green: Color(red: 0.39, green: 0.85, blue: 0.36),
                 purple: Color(red: 0.56, green: 0.44, blue: 1.00),
                 orange: Color(red: 1.00, green: 0.54, blue: 0.16),
@@ -132,15 +138,15 @@ struct VoicePenTheme {
 
         return VoicePenTheme(
             isDark: false,
-            background: Color(red: 0.972, green: 0.978, blue: 0.992),
+            background: Color.white,
             surface: Color.white,
-            surfaceElevated: Color(red: 0.988, green: 0.992, blue: 1.000),
+            surfaceElevated: Color(red: 0.95, green: 0.957, blue: 0.969),
             border: Color(red: 0.80, green: 0.84, blue: 0.91).opacity(0.60),
             borderStrong: Color(red: 0.42, green: 0.50, blue: 0.96).opacity(0.24),
-            textPrimary: Color(red: 0.08, green: 0.10, blue: 0.15),
-            textSecondary: Color(red: 0.35, green: 0.39, blue: 0.48),
-            textTertiary: Color(red: 0.54, green: 0.58, blue: 0.67),
-            blue: Color(red: 0.28, green: 0.39, blue: 0.95),
+            textPrimary: Color(red: 0.125, green: 0.129, blue: 0.137),
+            textSecondary: Color(red: 0.39, green: 0.39, blue: 0.41),
+            textTertiary: Color(red: 0.43, green: 0.43, blue: 0.46),
+            blue: Color(red: 0.035, green: 0.373, blue: 0.745),
             green: Color(red: 0.22, green: 0.68, blue: 0.46),
             purple: Color(red: 0.50, green: 0.42, blue: 0.92),
             orange: Color(red: 0.91, green: 0.55, blue: 0.30),
@@ -177,7 +183,7 @@ struct VoicePenTheme {
         case ..<0.70:
             return Color(red: 0.45, green: 0.54, blue: 0.95)
         default:
-            return Color(red: 0.28, green: 0.39, blue: 0.95)
+            return Color(red: 0.035, green: 0.373, blue: 0.745)
         }
     }
 }
@@ -210,9 +216,9 @@ extension View {
 
         var accentNSColor: NSColor {
             if isDark {
-                return NSColor(calibratedRed: 0.28, green: 0.43, blue: 1.00, alpha: 1)
+                return NSColor(calibratedRed: 0.47, green: 0.70, blue: 1.00, alpha: 1)
             }
-            return NSColor(calibratedRed: 0.28, green: 0.39, blue: 0.95, alpha: 1)
+            return NSColor(calibratedRed: 0.035, green: 0.373, blue: 0.745, alpha: 1)
         }
 
         var dangerNSColor: NSColor {

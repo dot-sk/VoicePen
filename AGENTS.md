@@ -144,6 +144,124 @@ file-writing helpers for ordinary settings. Use local `@State` only for
 ephemeral UI state such as transient errors, confirmation dialogs, search text,
 or selection.
 
+## UI/UX Design
+
+Act as a senior macOS product designer and SwiftUI engineer. Own routine
+design decisions. Help the user choose a direction through concrete visual
+examples without requiring them to describe a style in design terminology.
+
+### Skills
+
+Before design work, read the relevant `SKILL.md` files under `.agents/skills/`
+and the references that apply to the task.
+
+- `$ux-design` covers user goals, flows, information architecture, terminology,
+  accessibility, and edge cases.
+- `$mac-design` covers native macOS behavior, layout, visual hierarchy,
+  typography, and materials.
+- `$design-system` covers shared components, semantic colors, spacing,
+  typography, and motion.
+- `$design-kit` covers distinctive custom components when native controls
+  cannot meet a specific product need.
+
+Adapt skill examples to VoicePen. Keep the OpenSpec workflow, architecture,
+AppKit status menu, and shared settings path described above. Skip template
+scaffolding, parallel workflows, and unrelated dependencies. The existing
+split between behavior and presentation-only changes still applies.
+
+### Design research
+
+For new UI features and significant redesigns, inspect the current flow,
+implementation, shared styles, and available screenshots. Study relevant
+shipping Mac apps when references are available. Explain which interaction
+patterns, hierarchy, spacing, and motion would help with the user's task and
+why. Only describe references you actually inspected.
+
+### Design exploration
+
+When the visual direction is open, use `$ux-design` to identify the user
+problem and the primary action. Complete these steps before implementation.
+
+1. Show three distinct visual mockups using available image generation or
+   prototyping tools. Use the same representative task and content so the
+   user can compare them.
+2. Vary composition, interaction, typography, density, and character. Color
+   variations alone do not count.
+3. Explain each option's strengths and tradeoffs. Recommend one and explain
+   why it best supports the task.
+4. For a major redesign, wait for the user to select a direction unless
+   they explicitly requested autonomous implementation.
+
+Skip this exploration for minor changes, bug fixes, and extensions of an
+established visual language.
+
+### Full redesigns
+
+When the user requests a full redesign, treat the current UI as a baseline
+for understanding workflows. Reconsider information architecture, navigation,
+window structure, interaction patterns, visual identity, and components from
+first principles. Existing visual conventions do not constrain the options.
+
+Show how each direction works across representative surfaces, such as the
+main window, recording overlay, and Settings. Preserve essential user tasks
+and identify any proposed behavior changes for OpenSpec. Once the user
+chooses a direction or delegates the decision, use it as the design target.
+Update or replace shared styles and components as needed across the app.
+
+### Design principles
+
+- Design for macOS first. Prefer native SwiftUI and AppKit controls and
+  respect the project's minimum deployment target.
+- Make the primary action and current state obvious. Reveal secondary
+  controls progressively. Use consistent terms across windows, menus,
+  settings, and recording overlays.
+- Give VoicePen a recognizable identity through deliberate hierarchy,
+  typography, spacing, and feedback. Avoid nested cards, dashboard layouts,
+  arbitrary accents, redundant icons and labels, and decorative effects.
+- Reserve Liquid Glass for navigation and controls where it helps distinguish
+  layers. Use motion to explain a state change or the result of an action.
+- Preserve keyboard navigation, logical focus order, and VoiceOver semantics.
+  Support light and dark appearances, Increase Contrast, Reduce Motion, and
+  Reduce Transparency. Pair meaningful color with text or a symbol.
+
+### Design system
+
+Within an established direction, reuse existing shared controls,
+styles, and semantic tokens. Consolidate recurring visual decisions into
+shared tokens as needed. Keep approved reusable decisions in existing design
+documentation or `design/DESIGN-SYSTEM.md` and update it alongside the code.
+Avoid parallel systems. Add custom controls, themes, or appearance settings
+only when justified by product requirements.
+
+### Visual verification
+
+For every meaningful UI change, use synthetic data, including sample
+transcripts and meeting titles. Capture only the affected surface. Keep
+private content and unrelated windows out of screenshots.
+
+1. Build and run VoicePen when the environment permits. Capture and inspect
+   screenshots of the rendered UI against the approved design and references.
+2. Review alignment, optical balance, spacing, type, contrast, and hierarchy
+   in light and dark appearances, at relevant window sizes, and with short
+   and long content.
+3. Exercise applicable empty, loading, active, success, and error states.
+   Check hover, focus, pressed, selected, and disabled states where relevant.
+4. Try the flow with the keyboard and check accessibility. Inspect transitions
+   and animations in the running app.
+5. Fix discrepancies and repeat the affected checks.
+
+A successful build alone cannot establish visual correctness. Report which
+checks ran and which could not be performed, including why.
+
+### Design review
+
+Before completing substantial UI work, use `$ux-design` and `$mac-design`
+to review the result critically. Can a new user understand the screen and
+find the primary action without explanation? Does each element earn its
+place? Would removing anything improve the flow? Does the result feel
+deliberately designed for macOS and coherent across the redesigned surfaces?
+Resolve material issues and verify the fixes before handoff.
+
 ## Branch And Commit Conventions
 
 Use short, descriptive branch names in lowercase `kebab-case`. Prefer a common

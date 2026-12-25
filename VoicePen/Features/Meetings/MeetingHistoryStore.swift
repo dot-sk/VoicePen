@@ -48,6 +48,29 @@ final class MeetingHistoryStore: ObservableObject {
         }
     }
 
+    // A search reads beyond the list previews, using one connection local to its worker.
+    var transcriptSource: TranscriptSource { TranscriptSource(url: databaseURL) }
+
+    nonisolated struct TranscriptSource: Sendable {
+        fileprivate let url: URL
+
+        func open() throws -> (UUID) throws -> String? {
+            let database = try SQLiteConnection.open(at: url, makeError: MeetingHistoryStoreError.sqlite)
+            return { id in
+                let statement = try database.prepare(
+                    "SELECT text_storage_format, transcript_text, transcript_text_compressed FROM meeting_history WHERE id = ?;"
+                )
+                statement.bindText(id.uuidString, at: 1)
+                guard try statement.step() == .row else { return nil }
+                return try MeetingHistoryStore.transcriptText(
+                    format: statement.string(at: 0),
+                    plainText: statement.string(at: 1),
+                    compressedText: statement.optionalData(at: 2)
+                ).text
+            }
+        }
+    }
+
     func append(_ entry: MeetingHistoryEntry) throws {
         let result = try withDatabase { database in
             try DatabaseMigrator.migrate(database)
@@ -107,11 +130,11 @@ final class MeetingHistoryStore: ObservableObject {
             try DatabaseMigrator.migrate(database)
             let recoveryAudioEntries = try fetchRecoveryAudioEntries(from: database)
             for entry in recoveryAudioEntries {
-                guard entry.manifest.isExpired(at: now)
+                guard entry.manifest.isExpired(at: now), !entry.manifest.chunks.isEmpty
                 else { continue }
 
                 try removeRecoveryAudio(entry.manifest)
-                try clearRecoveryAudio(id: entry.id, in: database)
+                try clearRecoveryAudio(id: entry.id, manifest: entry.manifest, in: database)
             }
             return try loadResult(from: database)
         }
@@ -156,6 +179,7 @@ final class MeetingHistoryStore: ObservableObject {
         if !transcriptText.isEmpty {
             return entry.transcriptText
         }
+        if let notice = entry.pendingNotice { return notice }
         if let errorMessage = entry.errorMessage, !errorMessage.trimmed.isEmpty {
             return errorMessage
         }
@@ -455,7 +479,7 @@ final class MeetingHistoryStore: ObservableObject {
         }
 
         let format = statement.string(at: 11)
-        let storedText = try transcriptText(
+        let storedText = try Self.transcriptText(
             format: format,
             plainText: statement.string(at: 3),
             compressedText: statement.optionalData(at: 12)
@@ -515,7 +539,7 @@ final class MeetingHistoryStore: ObservableObject {
         )
     }
 
-    private func transcriptText(
+    nonisolated private static func transcriptText(
         format: String,
         plainText: String,
         compressedText: Data?
@@ -565,16 +589,23 @@ final class MeetingHistoryStore: ObservableObject {
         return size.intValue
     }
 
-    private func clearRecoveryAudio(id: MeetingHistoryEntry.ID, in database: SQLiteConnection) throws {
+    private func clearRecoveryAudio(id: MeetingHistoryEntry.ID, manifest: MeetingRecoveryAudioManifest, in database: SQLiteConnection) throws {
         let statement = try database.prepare(
             """
             UPDATE meeting_history
-            SET recovery_audio_json = NULL
+            SET recovery_audio_json = ?
             WHERE id = ?;
             """
         )
 
-        statement.bindText(id.uuidString, at: 1)
+        if manifest.pendingModel != nil {
+            var expired = manifest
+            expired.chunks = []
+            statement.bindText(try jsonString(expired), at: 1)
+        } else {
+            statement.bindNull(at: 1)
+        }
+        statement.bindText(id.uuidString, at: 2)
         try statement.stepDone()
     }
 

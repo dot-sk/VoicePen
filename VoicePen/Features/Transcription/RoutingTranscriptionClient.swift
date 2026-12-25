@@ -90,7 +90,7 @@ final class RoutingTranscriptionClient: TranscriptionClient, ModelWarmupClient {
     func makeDictationStream(preview: DictationPreview?) -> DictationStream? {
         guard let native = nativeClient as? TranscribeTranscriptionClient else { return nil }
         let model = modelProvider()
-        guard model.backendKind == .gigaAM else { return nil }
+        guard model.backendKind == .gigaAM || model.backendKind == .nemotron else { return nil }
         return DictationStream(model: model, preview: preview) { packets in
             try await native.stream(model: model, packets: packets, preview: preview)
         }

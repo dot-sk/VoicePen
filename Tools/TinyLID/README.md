@@ -49,7 +49,7 @@ umask 077
 gzip -dc ../my-tg/submodules/tinyasr/models/tinylid.bin.gz > .local/lid/tinylid.bin
 echo '36d47bdbbb0280e9eb2c73342445dd6b89707ee768d3edd32b5c07275698fd27  .local/lid/tinylid.bin' | shasum -a 256 -c -
 make build
-VOICEPEN_TINYLID_DIRECTORY="$PWD/.local/lid" /private/tmp/VoicePenDerivedData/Build/Products/Debug/VoicePen.app/Contents/MacOS/VoicePen
+app="$(make app-path)" && VOICEPEN_TINYLID_DIRECTORY="$PWD/.local/lid" "$app/Contents/MacOS/VoicePen"
 ```
 
 Переменная задаётся только для процесса. В Dev один раз выбери язык ru и его модель, затем en и его модель. Переключись на auto и выбери установленный многоязычный Whisper как запасную модель. При выборе фиксированного языка или другой модели можно вернуться к обычной диктовке, перезапустив без переменной. На узкой модели эксперимент отключён. Автоматический маршрут не изменяет настройки. При недоступном детекторе, короткой речи, неподдерживаемом языке или таймауте используется выбранная многоязычная модель с auto. Неустановленные предпочтения пропускаются.

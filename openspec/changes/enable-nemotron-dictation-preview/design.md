@@ -1,0 +1,1 @@
+Reuse the ordered stream and transient preview. Keep timestamped meeting sessions GigaAM-only. Reuse final text only for a complete matching stream. Blank output takes the existing full-recording path so short English commands retain speech-gated recovery.

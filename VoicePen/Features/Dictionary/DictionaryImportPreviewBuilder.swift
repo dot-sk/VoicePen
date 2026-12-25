@@ -18,15 +18,18 @@ nonisolated struct DictionaryImportPreviewExample: Equatable, Sendable {
 }
 
 nonisolated struct DictionaryImportPreviewBuilder: Sendable {
+    private let recordUsage: TermNormalizer.UsageRecorder?
     private let exampleLimit: Int
     private let mergeEntries: @Sendable ([TermEntry], [TermEntry]) -> [TermEntry]
 
     init(
         exampleLimit: Int = 10,
+        recordUsage: TermNormalizer.UsageRecorder? = nil,
         mergeEntries: @escaping @Sendable ([TermEntry], [TermEntry]) -> [TermEntry] = {
             DictionaryMerger().merge(currentEntries: $0, pendingEntries: $1)
         }
     ) {
+        self.recordUsage = recordUsage
         self.exampleLimit = max(0, exampleLimit)
         self.mergeEntries = mergeEntries
     }
@@ -38,7 +41,7 @@ nonisolated struct DictionaryImportPreviewBuilder: Sendable {
         limit: Int
     ) throws -> DictionaryImportPreview {
         let postImportEntries = mergeEntries(currentEntries, pendingEntries)
-        let normalizer = TermNormalizer(entries: postImportEntries)
+        let normalizer = TermNormalizer(entries: postImportEntries, recordUsage: recordUsage)
         let eligibleEntries = Self.eligibleEntries(from: historyEntries, limit: limit)
 
         var affectedEntryCount = 0

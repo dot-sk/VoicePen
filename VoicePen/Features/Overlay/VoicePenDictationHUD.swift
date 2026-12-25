@@ -3,7 +3,8 @@ import SwiftUI
 struct VoicePenDictationHUD: View {
     let bubble: OverlayBubble?
     let isRecording: Bool
-    let levelProvider: @Sendable () -> Double?
+    let waveformProvider: RecordingWaveformProvider
+    var captureStart: ContinuousClock.Instant?
     var cancelAction: (() -> Void)?
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @Environment(\.colorSchemeContrast) private var contrast
@@ -19,8 +20,8 @@ struct VoicePenDictationHUD: View {
                 .position(x: 188, y: 30)
             }
             if isRecording {
-                ListeningMicrophoneIndicatorView(levelProvider: levelProvider)
-                    .position(x: 188, y: 77)
+                ListeningMicrophoneIndicatorView(waveformProvider: waveformProvider, captureStart: captureStart)
+                    .position(x: 188, y: 82)
             }
         }
         .frame(width: 376, height: 104)
@@ -45,7 +46,7 @@ struct OverlayBubbleView: View {
             .shadow(color: solid ? .clear : .black.opacity(0.65), radius: 0.8, y: 0.5)
             .padding(.horizontal, 18)
             .padding(.vertical, 7)
-            .background { surface }
+            .background { OverlayBubbleSurface(shape: Capsule(style: .circular), solid: solid) }
             .frame(maxWidth: Self.width + 36)
             .environment(\.colorScheme, solid ? .light : .dark)
     }
@@ -60,7 +61,6 @@ struct OverlayBubbleView: View {
                 .font(Font(Self.font))
                 .lineLimit(2)
                 .truncationMode(.head)
-                .padding(.bottom, 9)
         case let .processing(stage, progress):
             HStack(spacing: 8) {
                 if let progress {
@@ -69,6 +69,9 @@ struct OverlayBubbleView: View {
                     ProgressView()
                 }
                 Text(stage.rawValue)
+                if stage == .loadingModel, let progress {
+                    Text(progress, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                }
                 if let cancelAction {
                     Button(action: cancelAction) {
                         Image(systemName: "xmark")
@@ -82,6 +85,15 @@ struct OverlayBubbleView: View {
                 }
             }
             .controlSize(.small)
+        case let .noSpeech(microphone):
+            VStack(spacing: 2) {
+                Text("No speech detected").fontWeight(.medium)
+                Text("Check \(microphone ?? "your microphone") in Settings")
+                    .font(.callout)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .accessibilityElement(children: .combine)
         case let .done(message):
             Label(message, systemImage: "checkmark")
                 .lineLimit(2)
@@ -131,17 +143,22 @@ struct OverlayBubbleView: View {
         }
         return marker + String(characters.suffix(low))
     }
+}
 
-    @ViewBuilder private var surface: some View {
+struct OverlayBubbleSurface<Shape: InsettableShape>: View {
+    let shape: Shape
+    let solid: Bool
+
+    var body: some View {
         if solid {
-            Capsule(style: .circular).fill(.white)
+            shape.fill(.white)
         } else {
             highlights
-                .background(Color.black.opacity(0.12))
+                .background(Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.8))
                 .background { blurredBackdrop.opacity(0.9) }
-                .clipShape(Capsule(style: .circular).inset(by: 0.5))
+                .clipShape(shape.inset(by: 0.5))
                 .overlay {
-                    Capsule(style: .circular).inset(by: 0.5)
+                    shape.inset(by: 0.5)
                         .strokeBorder(
                             LinearGradient(
                                 colors: [.white.opacity(0.65), .white.opacity(0.1), .white.opacity(0.38)],
@@ -166,7 +183,7 @@ struct OverlayBubbleView: View {
     @ViewBuilder private var blurredBackdrop: some View {
         #if compiler(>=6.2)
             if #available(macOS 26.0, *) {
-                Color.clear.glassEffect(.clear, in: Capsule(style: .circular))
+                Color.clear.glassEffect(.clear, in: shape)
             } else {
                 legacySurface
             }
@@ -176,7 +193,7 @@ struct OverlayBubbleView: View {
     }
 
     private var legacySurface: some View {
-        Capsule(style: .circular).fill(.thinMaterial)
+        shape.fill(.thinMaterial)
     }
 }
 
@@ -184,17 +201,17 @@ struct OverlayBubbleView: View {
     struct VoicePenDictationHUD_Previews: PreviewProvider {
         static var previews: some View {
             VStack(spacing: 24) {
-                VoicePenDictationHUD(bubble: nil, isRecording: true, levelProvider: { 0 })
+                VoicePenDictationHUD(bubble: nil, isRecording: true, waveformProvider: { SIMD4(repeating: 0) })
                 VoicePenDictationHUD(
-                    bubble: .caption(.init(provisional: "Давай обсудим")), isRecording: true, levelProvider: { 0.3 })
+                    bubble: .caption(.init(provisional: "Давай обсудим")), isRecording: true, waveformProvider: { SIMD4(repeating: 0.3) })
                 VoicePenDictationHUD(
                     bubble: .caption(.init(confirmed: "Давай обсудим это завтра утром, когда все будут ", provisional: "на связи")),
-                    isRecording: true, levelProvider: { 0.68 })
+                    isRecording: true, waveformProvider: { SIMD4(repeating: 0.68) })
                 VoicePenDictationHUD(
                     bubble: .caption(.init(provisional: String(repeating: "Строка\n", count: 99) + "Последние слова")),
-                    isRecording: true, levelProvider: { 1 })
+                    isRecording: true, waveformProvider: { SIMD4(repeating: 1) })
                 VoicePenDictationHUD(
-                    bubble: .processing(.loadingModel, nil), isRecording: false, levelProvider: { nil }, cancelAction: {})
+                    bubble: .processing(.loadingModel, nil), isRecording: false, waveformProvider: { .zero }, cancelAction: {})
             }
             .padding(32)
             .background(.indigo.opacity(0.3))

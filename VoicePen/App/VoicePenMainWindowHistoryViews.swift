@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct SessionHistoryActions {
+    var requestedDictation: MainWindowNavigationRequest?
+    var saveRule: ((String, String) throws -> Void)?
     let copyText: (String) -> Void
     let insertText: (String) -> Void
     let deleteEntry: (VoiceHistoryEntry.ID) -> Void
@@ -30,6 +32,11 @@ struct SessionHistoryActions {
             existingArchivedAudioURLs: { controller.existingArchivedAudioURLs(for: $0) },
             revealArchivedAudio: { controller.revealArchivedAudio(for: $0) }
         )
+        requestedDictation = controller.mainWindowNavigationRequest
+        saveRule = { from, to in
+            let store = controller.dictionaryStore
+            try store.upsertEntry(TranscriptCorrection.make(from: from, to: to, existing: store.entries))
+        }
     }
 
     static let preview = SessionHistoryActions(
@@ -46,8 +53,12 @@ struct SessionHistoryActions {
 struct HistoryView: View {
     @ObservedObject var historyStore: VoiceHistoryStore
     let actions: SessionHistoryActions
+    private let recordingState: MeetingRecordingControlsState
+    private var processing: MeetingProcessingControl?
+    private let recordMeeting: () -> Void
     @State private var selectedID: VoiceHistoryEntry.ID?
     @State private var entryPendingDeletion: VoiceHistoryEntry?
+    @State private var correction: CorrectionDraft?
     @State private var searchText = ""
     @State private var listModel = TranscriptWorkspaceListModel<VoiceHistoryEntry>(
         entries: [],
@@ -59,11 +70,16 @@ struct HistoryView: View {
     init(controller: AppController, historyStore: VoiceHistoryStore) {
         self.historyStore = historyStore
         self.actions = SessionHistoryActions(controller: controller)
+        recordingState = MeetingRecordingControlsState(controller: controller)
+        processing = MeetingProcessingControl(controller: controller)
+        recordMeeting = { controller.startMeetingRecording() }
     }
 
     init(historyStore: VoiceHistoryStore, actions: SessionHistoryActions) {
         self.historyStore = historyStore
         self.actions = actions
+        recordingState = MeetingRecordingControlsState()
+        recordMeeting = {}
     }
 
     var body: some View {
@@ -72,21 +88,27 @@ struct HistoryView: View {
             searchText: $searchText,
             listModel: listModel,
             hasSourceEntries: !historyStore.entries.isEmpty,
-            searchPlaceholder: "Search sessions",
-            emptyTitle: "No voice sessions yet",
-            emptySystemImage: "mic",
+            libraryTitle: "Dictations",
+            isRecording: recordingState.isCaptureActive,
+            missingModelName: recordingState.missingModelName,
+            emptyTitle: "No voice dictations yet",
             emptyDescription: "Finished dictations will appear here.",
-            noMatchesTitle: "No matching sessions",
-            noMatchesSystemImage: "magnifyingglass",
+            noMatchesTitle: "No matching dictations",
             noMatchesDescription: "Try another search."
         ) {
-            EmptyView()
+            if let processing {
+                processing
+            } else if !recordingState.isCaptureActive {
+                RecordMeetingButton(enabled: recordingState.canStartRecording, action: recordMeeting)
+            }
         } rowContent: { entry in
             HistoryRowView(
                 entry: entry,
+                selectAction: { selectedID = entry.id },
                 copyAction: {
                     copyHistoryEntry(entry)
                 },
+                insertAction: { insertHistoryEntry(entry) },
                 deleteAction: {
                     entryPendingDeletion = entry
                 }
@@ -97,11 +119,13 @@ struct HistoryView: View {
                 textUIState: textUIState(for: entry),
                 copyAction: {
                     copyHistoryEntry($0)
-                }
+                },
+                addToDictionary: { correction = CorrectionDraft(variant: $0) }
             )
         } sidebarContent: { entry in
             SessionMetadataSection(
                 entry: entry,
+                metrics: textUIState(for: entry).metrics,
                 actions: actions,
                 insertAction: {
                     insertHistoryEntry($0)
@@ -113,7 +137,12 @@ struct HistoryView: View {
         }
         .onAppear {
             refreshListModel()
-            selectedID = selectedID ?? listModel.entries.first?.id
+            selectedID = selectedID ?? actions.requestedDictation?.dictationID ?? listModel.entries.first?.id
+        }
+        .onChange(of: actions.requestedDictation) { _, request in
+            guard let id = request?.dictationID else { return }
+            searchText = ""
+            selectedID = id
         }
         .onChange(of: historyStore.entries) { _, _ in
             refreshListModel()
@@ -121,7 +150,12 @@ struct HistoryView: View {
         .onChange(of: searchText) { _, _ in
             refreshListModel()
         }
-        .alert("Delete voice session?", isPresented: deleteConfirmationBinding) {
+        .sheet(item: $correction) { draft in
+            if let save = actions.saveRule {
+                CorrectionSheet(variant: draft.variant, save: save)
+            }
+        }
+        .alert("Delete dictation?", isPresented: deleteConfirmationBinding) {
             Button("Delete", role: .destructive) {
                 if let entryPendingDeletion {
                     actions.deleteEntry(entryPendingDeletion.id)
@@ -171,35 +205,76 @@ struct HistoryView: View {
 
 struct HistoryRowView: View {
     let entry: VoiceHistoryEntry
+    let selectAction: () -> Void
     let copyAction: () -> Void
+    let insertAction: () -> Void
     let deleteAction: () -> Void
+    @State private var hovering = false
+    @FocusState private var focused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                statusIndicator
-
-                Spacer()
-
-                Text(rowMetadata)
-                    .font(.system(size: 11))
+                Text(entry.createdAt.formatted(date: .omitted, time: .shortened))
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
+                if entry.status == .insertAttempted { statusIndicator }
+                Spacer(minLength: 4)
 
+                if hovering || focused {
+                    if hasCopyableText {
+                        CopyButton(title: "Copy (⌘C)", action: copyAction)
+                        Button(action: insertAction) { Image(systemName: "arrow.uturn.left") }.help("Insert Again (⌘↩)")
+                    }
+                    Button(role: .destructive, action: deleteAction) { Image(systemName: "trash") }.help("Delete (⌫)")
+                } else if let duration = entry.duration {
+                    Text(MeetingDurationFormatter.recordingText(duration))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(height: 18)
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .help(entry.createdAt.formatted(date: .complete, time: .standard))
+            .accessibilityHint(entry.createdAt.formatted(date: .complete, time: .standard))
+
+            if entry.status != .insertAttempted { statusIndicator }
             Text(entry.previewText)
-                .font(.system(size: 13))
+                .font(.system(size: 14))
+                .lineSpacing(2)
                 .lineLimit(2)
                 .foregroundStyle(.primary)
         }
-        .padding(.vertical, 5)
         .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .focusable()
+        .focused($focused)
+        .focusEffectDisabled()
+        .overlay {
+            if focused {
+                RoundedRectangle(cornerRadius: 9)
+                    .strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 2)
+                    .padding(-8)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onChange(of: focused) { _, active in if active { selectAction() } }
+        .onKeyPress(.return, phases: .down) { key in
+            guard key.modifiers.contains(.command), hasCopyableText else { return .ignored }
+            insertAction()
+            return .handled
+        }
+        .onDeleteCommand(perform: deleteAction)
         .contextMenu {
             if hasCopyableText {
                 Button {
                     copyAction()
                 } label: {
                     Label("Copy Text", systemImage: "doc.on.doc")
+                }
+                Button(action: insertAction) {
+                    Label("Insert Again", systemImage: "arrow.uturn.left")
                 }
             }
 
@@ -213,6 +288,9 @@ struct HistoryRowView: View {
             guard hasCopyableText else { return }
             copyAction()
         }
+        .accessibilityAction(named: Text("Insert Again")) {
+            if hasCopyableText { insertAction() }
+        }
         .accessibilityAction(named: Text("Delete Session")) {
             deleteAction()
         }
@@ -220,16 +298,6 @@ struct HistoryRowView: View {
 
     private var hasCopyableText: Bool {
         !entry.finalText.trimmed.isEmpty
-    }
-
-    private var rowMetadata: String {
-        var parts = [
-            entry.createdAt.formatted(date: .omitted, time: .shortened)
-        ]
-        if let duration = entry.duration {
-            parts.append(MeetingDurationFormatter.historyText(duration))
-        }
-        return parts.joined(separator: " · ")
     }
 
     private var iconName: String {
@@ -259,7 +327,7 @@ struct HistoryRowView: View {
         switch entry.status {
         case .insertAttempted:
             Image(systemName: iconName)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(statusColor)
                 .help(entry.status.title)
         case .empty, .failed:
@@ -284,12 +352,13 @@ struct SessionTranscriptWorkspace: View {
     let entry: VoiceHistoryEntry?
     let textUIState: TranscriptTextUIState
     let copyAction: (VoiceHistoryEntry) -> Void
+    var addToDictionary: ((String) -> Void)?
 
     var body: some View {
         Group {
             if let entry {
-                TranscriptTextWorkspace(
-                    title: entry.createdAt.formatted(.dateTime.year().month().day().hour().minute().second()),
+                TranscriptTextEditor(
+                    heading: TranscriptHeading(date: entry.createdAt, duration: entry.duration),
                     text: VoiceHistoryStore.displayText(for: entry),
                     textSnapshot: textUIState.snapshot,
                     selectionResetID: entry.id,
@@ -298,9 +367,8 @@ struct SessionTranscriptWorkspace: View {
                     },
                     isSecondaryText: entry.finalText.trimmed.isEmpty,
                     isCopyDisabled: entry.finalText.trimmed.isEmpty,
-                    showsLineNumbers: false,
-                    contentPadding: 0,
-                    reviewHints: entry.reviewHints ?? []
+                    reviewHints: entry.reviewHints ?? [],
+                    addToDictionary: entry.finalText.trimmed.isEmpty ? nil : addToDictionary
                 )
             } else {
                 ContentUnavailableView(
@@ -314,94 +382,57 @@ struct SessionTranscriptWorkspace: View {
 }
 
 struct SessionMetadataSection: View {
-    @Environment(\.voicePenTheme) private var theme
     let entry: VoiceHistoryEntry?
+    let metrics: TranscriptEditorMetrics
     let actions: SessionHistoryActions
     let insertAction: (VoiceHistoryEntry) -> Void
     let deleteAction: (VoiceHistoryEntry) -> Void
 
     var body: some View {
-        Group {
-            if let entry {
-                VStack(spacing: 0) {
-                    ScrollView {
-                        metadataContent(for: entry)
-                            .padding(16)
+        if let entry {
+            let delete = { deleteAction(entry) }
+            TranscriptInspector(
+                heading: TranscriptHeading(date: entry.createdAt, duration: entry.duration),
+                deleteTitle: "Delete dictation",
+                delete: delete
+            ) {
+                TranscriptMetadataGrid(rows: overviewRows(for: entry))
+                if let error = entry.errorMessage, !error.trimmed.isEmpty {
+                    TranscriptSidebarSection("Error") {
+                        Text(error).font(.callout).textSelection(.enabled)
                     }
-                    .frame(maxHeight: .infinity)
-                    .scrollIndicators(.automatic)
-
-                    Divider()
-
-                    deleteSessionButton(for: entry)
                 }
-            } else {
-                ContentUnavailableView(
-                    "No session selected",
-                    systemImage: "sidebar.right",
-                    description: Text("Metadata appears after selecting a session.")
-                )
+                insertAgainButton(for: entry)
+                if !actions.existingArchivedAudioURLs(entry).isEmpty {
+                    revealArchivedAudioButton(for: entry)
+                }
+            } processing: {
+                TranscriptMetadataGrid(rows: processingRows(for: entry))
+                if let timings = entry.timings, !timingRows(timings).isEmpty {
+                    DisclosureGroup("Timings") {
+                        TranscriptMetadataGrid(rows: timingRows(timings))
+                    }
+                }
+                if !entry.diagnosticNotes.isEmpty {
+                    TranscriptSidebarSection("Diagnostics") {
+                        Text(entry.diagnosticNotes.joined(separator: "\n"))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                }
             }
         }
     }
 
-    private func metadataContent(for entry: VoiceHistoryEntry) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
-            TranscriptSidebarSection("Actions") {
-                insertAgainButton(for: entry)
-            }
-
-            TranscriptSidebarSection("Status") {
-                TranscriptMetadataValue(entry.status.title)
-            }
-
-            TranscriptSidebarSection("Recording") {
-                TranscriptMetadataValue(entry.createdAt.formatted(.dateTime.year().month().day().hour().minute().second()))
-            }
-
-            if let duration = entry.duration {
-                TranscriptSidebarSection("Duration") {
-                    TranscriptMetadataValue(String(format: "%.1fs", duration))
-                }
-            }
-
-            if entry.modelMetadata != nil {
-                TranscriptSidebarSection("Processing") {
-                    TranscriptMetadataGrid(rows: processingRows(for: entry))
-                }
-            }
-
-            if let timings = entry.timings, !timingRows(timings).isEmpty {
-                TranscriptSidebarSection("Timings") {
-                    TranscriptMetadataGrid(rows: timingRows(timings))
-                }
-            }
-
-            if !entry.diagnosticNotes.isEmpty {
-                TranscriptSidebarSection("Diagnostics") {
-                    Text(entry.diagnosticNotes.joined(separator: "\n"))
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                }
-            }
-
-            if let errorMessage = entry.errorMessage, !errorMessage.trimmed.isEmpty {
-                TranscriptSidebarSection("Error") {
-                    Text(errorMessage)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                }
-            }
-
-            if !actions.existingArchivedAudioURLs(entry).isEmpty {
-                TranscriptSidebarSection("Local recording") {
-                    revealArchivedAudioButton(for: entry)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    private func overviewRows(for entry: VoiceHistoryEntry) -> [(label: String, value: String)] {
+        var rows = [
+            ("Status", entry.status.title),
+            ("Recorded", entry.createdAt.formatted(date: .abbreviated, time: .standard))
+        ]
+        if let duration = entry.duration { rows.append(("Duration", String(format: "%.1f s", duration))) }
+        if !entry.finalText.isEmpty { rows.append(("Text", metrics.statusText)) }
+        return rows
     }
 
     private func insertAgainButton(for entry: VoiceHistoryEntry) -> some View {
@@ -423,24 +454,6 @@ struct SessionMetadataSection: View {
         }
         .help("Reveal in Finder")
         .accessibilityLabel("Reveal in Finder")
-    }
-
-    private func deleteSessionButton(for entry: VoiceHistoryEntry) -> some View {
-        Button(role: .destructive) {
-            deleteAction(entry)
-        } label: {
-            Label("Delete session", systemImage: "trash")
-                .font(.system(size: 13, weight: .semibold))
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(theme.red)
-        .contentShape(Rectangle())
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .help("Delete session")
-        .accessibilityLabel("Delete session")
-        .pointingHandCursor()
     }
 
     private func processingRows(for entry: VoiceHistoryEntry) -> [(label: String, value: String)] {
@@ -474,5 +487,41 @@ struct SessionMetadataSection: View {
         }
 
         return String(format: "%.2f s", duration)
+    }
+}
+
+private struct CorrectionDraft: Identifiable {
+    let id = UUID()
+    let variant: String
+}
+
+private struct CorrectionSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var variant: String
+    let save: (String, String) throws -> Void
+    @State private var canonical = ""
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Add to Dictionary").font(.title2.bold())
+            TextField("Recognized as", text: $variant)
+            TextField("Replace with", text: $canonical)
+            if let failure { Text(failure).foregroundStyle(.red) }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    do {
+                        try save(variant, canonical)
+                        dismiss()
+                    } catch { failure = error.localizedDescription }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(variant.trimmed.isEmpty || canonical.trimmed.isEmpty)
+            }
+        }
+        .padding(22)
+        .frame(width: 380)
     }
 }

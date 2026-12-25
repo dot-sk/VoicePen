@@ -5,6 +5,7 @@ enum OverlayState: Equatable {
     case recordingStarting
     case recording
     case transcribing(stage: TranscriptionStage, progress: Double?)
+    case noSpeech(microphone: String?)
     case error(message: String)
     case done(message: String)
 }

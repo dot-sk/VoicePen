@@ -3,6 +3,10 @@ import Foundation
 
 @MainActor
 final class AppSettingsStore: ObservableObject {
+    @Published private(set) var agentAccessEnabled = false
+    @Published private(set) var agentDictionaryWriteEnabled = false
+    @Published private(set) var agentRecordingEnabled = false
+    @Published private(set) var typingWordsPerMinute = 65
     @Published private(set) var transcriptionLanguage: String
     @Published private(set) var localDecodingProfile: LocalDecodingProfile
     @Published private(set) var selectedModelId: String
@@ -100,6 +104,10 @@ final class AppSettingsStore: ObservableObject {
             let developerModeOverride = try fetchValue(forKey: Self.developerModeOverrideKey, from: database)
             let meetingConsent = try fetchValue(forKey: Self.meetingConsentKey, from: database) ?? "false"
             return LoadedSettings(
+                agentAccessEnabled: try fetchValue(forKey: Self.agentAccessEnabledKey, from: database) == "true",
+                agentDictionaryWriteEnabled: try fetchValue(forKey: Self.agentDictionaryWriteEnabledKey, from: database) == "true",
+                agentRecordingEnabled: try fetchValue(forKey: Self.agentRecordingEnabledKey, from: database) == "true",
+                typingSpeed: try fetchValue(forKey: Self.typingSpeedKey, from: database),
                 language: language,
                 localDecodingProfile: localDecodingProfile,
                 modelId: modelId,
@@ -123,6 +131,11 @@ final class AppSettingsStore: ObservableObject {
                 meetingConsent: meetingConsent
             )
         }
+        agentAccessEnabled = values.agentAccessEnabled
+        agentDictionaryWriteEnabled = values.agentDictionaryWriteEnabled
+        agentRecordingEnabled = values.agentRecordingEnabled
+        let speed = Int(values.typingSpeed ?? "") ?? 65
+        typingWordsPerMinute = (1...250).contains(speed) ? speed : 65
         transcriptionLanguage = Self.normalizeLanguage(values.language)
         localDecodingProfile = Self.normalizeLocalDecodingProfile(values.localDecodingProfile)
         selectedModelId = Self.normalizeModelId(values.modelId, fallback: defaultModelId)
@@ -146,6 +159,24 @@ final class AppSettingsStore: ObservableObject {
         openAtLogin = Self.normalizeBoolean(values.openAtLogin)
         developerModeOverride = Self.normalizeDeveloperModeOverride(values.developerModeOverride)
         hasAcknowledgedMeetingRecordingConsent = Self.normalizeBoolean(values.meetingConsent)
+    }
+
+    func updateAgentAccessEnabled(_ isEnabled: Bool) throws {
+        try persistAndApply(String(isEnabled), forKey: Self.agentAccessEnabledKey) {
+            agentAccessEnabled = isEnabled
+        }
+    }
+
+    func updateAgentDictionaryWriteEnabled(_ isEnabled: Bool) throws {
+        try persistAndApply(String(isEnabled), forKey: Self.agentDictionaryWriteEnabledKey) {
+            agentDictionaryWriteEnabled = isEnabled
+        }
+    }
+
+    func updateAgentRecordingEnabled(_ isEnabled: Bool) throws {
+        try persistAndApply(String(isEnabled), forKey: Self.agentRecordingEnabledKey) {
+            agentRecordingEnabled = isEnabled
+        }
     }
 
     func updateTranscriptionLanguage(_ language: String) throws {
@@ -241,6 +272,15 @@ final class AppSettingsStore: ObservableObject {
             String(isEnabled),
             forKey: Self.saveMeetingAudioEnabledKey
         ) { saveMeetingAudioEnabled = isEnabled }
+    }
+
+    private static let typingSpeedKey = "activity.typingWordsPerMinute"
+
+    func setTypingWordsPerMinute(_ value: Int) throws {
+        guard (1...250).contains(value), value != typingWordsPerMinute else { return }
+        try persistAndApply(String(value), forKey: Self.typingSpeedKey) {
+            typingWordsPerMinute = value
+        }
     }
 
     func updateSavedAudioStorageLimitGB(_ limit: Int) throws {
@@ -508,6 +548,9 @@ final class AppSettingsStore: ObservableObject {
     private static let hotkeyPreferenceKey = "hotkey.preference"
     private static let openAtLoginKey = "app.openAtLogin"
     private static let developerModeOverrideKey = "developer.modeOverride"
+    private static let agentAccessEnabledKey = "agents.accessEnabled"
+    private static let agentDictionaryWriteEnabledKey = "agents.dictionaryWriteEnabled"
+    private static let agentRecordingEnabledKey = "agents.recordingEnabled"
     private static let meetingConsentKey = "meeting.recordingConsentAcknowledged"
 }
 
@@ -522,6 +565,10 @@ struct TranscriptionLanguage: Identifiable, Equatable {
 }
 
 private struct LoadedSettings {
+    let agentAccessEnabled: Bool
+    let agentDictionaryWriteEnabled: Bool
+    let agentRecordingEnabled: Bool
+    let typingSpeed: String?
     let language: String
     let localDecodingProfile: String?
     let modelId: String

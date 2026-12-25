@@ -1,6 +1,35 @@
 @preconcurrency import AVFoundation
 import Foundation
 
+// Keep 20 ms peaks so an accent survives between display frames. Four such
+// slices form each stroke, oldest on the left. Timestamps expire missing input.
+nonisolated struct RecordingEnvelope: Sendable {
+    private var ticks = SIMD16<Int>(repeating: -1)
+    private var peaks = SIMD16<Double>.zero
+
+    mutating func append(_ level: Double, at time: TimeInterval) {
+        let tick = Int(time * 50)
+        let slot = tick % peaks.scalarCount
+        peaks[slot] = ticks[slot] == tick ? max(peaks[slot], level) : level
+        ticks[slot] = tick
+    }
+
+    func levels(at time: TimeInterval) -> SIMD4<Double> {
+        let now = Int(time * 50)
+        var levels = SIMD4<Double>.zero
+        for age in 0..<peaks.scalarCount {
+            let tick = now - age
+            guard tick >= 0 else { break }
+            let slot = tick % peaks.scalarCount
+            if ticks[slot] == tick {
+                let stroke = 3 - age / 4
+                levels[stroke] = max(levels[stroke], peaks[slot])
+            }
+        }
+        return levels
+    }
+}
+
 nonisolated final class LiveRecordingMeter: @unchecked Sendable {
     typealias Analyzer = @Sendable ([Float], Double) -> Double
 
@@ -16,7 +45,10 @@ nonisolated final class LiveRecordingMeter: @unchecked Sendable {
     private var writeIndex = 0
     private var availableSampleCount = 0
     private var sampleRate: Double = 0
+    private var envelope = RecordingEnvelope()
     private var latestLevel: Double?
+    private var latestSampleTime: TimeInterval?
+    private var inputSampleTime: TimeInterval = 0
     private var isAnalysisScheduled = false
     private var generation: UInt64 = 0
     private var sampleVersion: UInt64 = 0
@@ -62,6 +94,15 @@ nonisolated final class LiveRecordingMeter: @unchecked Sendable {
         }
     }
 
+    var reading: (level: Double?, time: TimeInterval?) {
+        lock.withLock { (latestLevel, latestSampleTime) }
+    }
+
+    func waveform(at time: TimeInterval = ProcessInfo.processInfo.systemUptime) -> SIMD4<Double> {
+        let snapshot = lock.withLock { envelope }
+        return snapshot.levels(at: time)
+    }
+
     func currentLevel() -> Double? {
         lock.lock()
         let latestLevel = latestLevel
@@ -71,7 +112,9 @@ nonisolated final class LiveRecordingMeter: @unchecked Sendable {
 
     func reset() {
         lock.lock()
+        envelope = RecordingEnvelope()
         latestLevel = nil
+        latestSampleTime = nil
         generation &+= 1
         isAnalysisScheduled = false
         writeIndex = 0
@@ -102,7 +145,9 @@ nonisolated final class LiveRecordingMeter: @unchecked Sendable {
 
             lock.lock()
             if generation == analysis.generation {
+                envelope.append(rawLevel, at: analysis.sampleTime)
                 latestLevel = smoothedLevel
+                latestSampleTime = analysis.sampleTime
             }
             lock.unlock()
         }
@@ -145,12 +190,14 @@ nonisolated final class LiveRecordingMeter: @unchecked Sendable {
         snapshotSampleRate = sampleRate
         previousLevel = latestLevel
         let generation = generation
+        let sampleTime = inputSampleTime
         lock.unlock()
 
         return PendingAnalysis(
             samples: snapshot,
             sampleRate: snapshotSampleRate,
             previousLevel: previousLevel,
+            sampleTime: sampleTime,
             generation: generation
         )
     }
@@ -165,6 +212,7 @@ nonisolated final class LiveRecordingMeter: @unchecked Sendable {
         lock.lock()
         appendSamplesLocked(samplesPointer: samplesPointer, count: count)
         self.sampleRate = sampleRate
+        inputSampleTime = ProcessInfo.processInfo.systemUptime
         sampleVersion &+= 1
         scheduleAnalysisLocked()
         lock.unlock()
@@ -218,5 +266,6 @@ nonisolated private struct PendingAnalysis: Sendable {
     let samples: [Float]
     let sampleRate: Double
     let previousLevel: Double?
+    let sampleTime: TimeInterval
     let generation: UInt64
 }

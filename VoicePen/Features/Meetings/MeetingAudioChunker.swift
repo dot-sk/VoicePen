@@ -19,6 +19,7 @@ nonisolated struct MeetingAudioSourceSpan: Equatable, Sendable {
     var source: MeetingSourceKind
     var sourceURL: URL
     var sourceStartOffset: TimeInterval
+    var streamedEnergy: [Double]?
     var startOffset: TimeInterval
     var duration: TimeInterval
 }
@@ -222,12 +223,16 @@ nonisolated private func masterChunks(
     )
 }
 
-nonisolated private enum MeetingSourceLevelNormalizer {
+nonisolated enum MeetingSourceLevelNormalizer {
     static let blockDuration: TimeInterval = 30
     private static let analysisFrameDuration: TimeInterval = 0.1
     private static let targetRMS = pow(10, -20.0 / 20.0)
     private static let minimumGain = pow(10, -12.0 / 20.0)
     private static let maximumGain = pow(10, 18.0 / 20.0)
+
+    static func gain(referenceRMS: Double) -> Float {
+        Float(min(maximumGain, max(minimumGain, targetRMS / referenceRMS)))
+    }
 
     static func gains(
         for chunks: [MeetingAudioChunk],
@@ -272,8 +277,7 @@ nonisolated private enum MeetingSourceLevelNormalizer {
                 guard !usefulLevels.isEmpty else { return (source, Float(1)) }
                 let index = min(usefulLevels.count - 1, Int(Double(usefulLevels.count - 1) * 0.9))
                 let referenceRMS = usefulLevels[index]
-                let gain = min(maximumGain, max(minimumGain, targetRMS / referenceRMS))
-                return (source, Float(gain))
+                return (source, gain(referenceRMS: referenceRMS))
             })
     }
 }
@@ -397,4 +401,101 @@ nonisolated private func pcmBuffer(samples: [Float], format: AVAudioFormat) thro
         channel.update(from: baseAddress, count: samples.count)
     }
     return buffer
+}
+
+// The profile must stay fixed for the whole replay. A profile inferred from a prefix
+// cannot be trusted until compared with the completed recording.
+nonisolated struct IncrementalMeetingMixer {
+    enum Failure: Error { case coverage, overflow, invalidAudio }
+
+    private let gains: [MeetingSourceKind: Float]
+    private let scale: Float
+    private let capacity: Int
+    private var reserve: Int
+    private var watermarks: [MeetingSourceKind: Int]
+    private var pending: [Float]
+    private var system: [Float]
+    private var leveler: MeetingStreamingLeveler?
+    private(set) var committed = 0
+    private(set) var highWaterMark = 0
+
+    init(gains: [MeetingSourceKind: Float], scale: Float, capacity: Int = 32_000, leveler: MeetingStreamingLeveler? = nil, reserve: Int = 0) throws {
+        self.reserve = reserve
+        self.leveler = leveler
+        guard !gains.isEmpty, gains.values.allSatisfy({ $0.isFinite && $0 > 0 }),
+            scale.isFinite, scale > 0, capacity > reserve, reserve >= 0
+        else { throw Failure.invalidAudio }
+        self.gains = gains
+        self.scale = scale
+        self.capacity = capacity
+        pending = Array(repeating: 0, count: capacity)
+        system = Array(repeating: 0, count: capacity)
+        watermarks = gains.mapValues { _ in 0 }
+    }
+
+    mutating func append(
+        _ samples: [Float], source: MeetingSourceKind, at offset: Int,
+        emit: ([Float]) throws -> Void
+    ) throws {
+        guard let gain = gains[source], watermarks[source] == offset else { throw Failure.coverage }
+        guard samples.count <= capacity - (offset - committed) else { throw Failure.overflow }
+        guard samples.allSatisfy(\.isFinite) else { throw Failure.invalidAudio }
+        for (index, value) in samples.enumerated() {
+            let slot = (offset + index) % capacity
+            if source == .systemAudio { system[slot] = value * gain } else { pending[slot] = value * gain }
+        }
+        let end = offset + samples.count
+        highWaterMark = max(highWaterMark, end - committed)
+        watermarks[source] = end
+        try drain(emit)
+    }
+
+    mutating func silence(
+        _ range: Range<Int>, source: MeetingSourceKind, emit: ([Float]) throws -> Void
+    ) throws {
+        guard watermarks[source] == range.lowerBound else { throw Failure.coverage }
+        guard range.upperBound - committed <= capacity else { throw Failure.overflow }
+        highWaterMark = max(highWaterMark, range.upperBound - committed)
+        watermarks[source] = range.upperBound
+        try drain(emit)
+    }
+
+    func verifyCoverage(sampleCount: Int) throws {
+        guard sampleCount > 0, committed == sampleCount, watermarks.values.allSatisfy({ $0 == sampleCount })
+        else { throw Failure.coverage }
+    }
+
+    // Stop can fall inside the last callback. Only trim samples still held in the ring.
+    mutating func finish(at count: Int, emit: ([Float]) throws -> Void) throws {
+        guard count >= committed, watermarks.values.allSatisfy({ $0 >= count }) else { throw Failure.coverage }
+        watermarks = watermarks.mapValues { _ in count }
+        reserve = 0
+        try drain(emit)
+        try verifyCoverage(sampleCount: count)
+    }
+
+    private mutating func drain(_ emit: ([Float]) throws -> Void) throws {
+        guard let common = watermarks.values.min() else { return }
+        let limit = common - reserve
+        while committed < limit {
+            let count = min(limit - committed, 5_120)
+            var microphone: [Float] = []
+            var remote: [Float] = []
+            microphone.reserveCapacity(count)
+            remote.reserveCapacity(count)
+            for index in committed..<(committed + count) {
+                let slot = index % capacity
+                microphone.append(pending[slot])
+                remote.append(system[slot])
+                pending[slot] = 0
+                system[slot] = 0
+            }
+            let packet =
+                leveler?.process(microphone: microphone, systemAudio: remote)
+                ?? zip(microphone, remote).map { ($0 + $1) * scale }
+            guard packet.count == count, packet.allSatisfy({ $0.isFinite && abs($0) <= 1 }) else { throw Failure.invalidAudio }
+            try emit(packet)
+            committed += count
+        }
+    }
 }

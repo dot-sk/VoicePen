@@ -73,6 +73,9 @@ final class AppModelRuntimeStore {
 
     private(set) var state: State
     private let environment: Environment
+    private(set) var downloadingModelID: String?
+    var onDownloadFinished: ((Bool) -> Task<Void, Never>?)?
+    private var displayedDownloadPercent: Int?
     private var warmupGeneration = UUID()
 
     init(state: State = State(), environment: Environment) {
@@ -99,6 +102,7 @@ final class AppModelRuntimeStore {
         let downloader = environment.modelDownloader()
         let modelDownloadTimeout = environment.modelDownloadTimeout()
 
+        downloadingModelID = model.id
         send(.modelDownloadStarted(downloadID))
         send(.setModelDownloadProgress(nil))
         environment.setAppState(.downloadingModel(progress: nil))
@@ -121,16 +125,19 @@ final class AppModelRuntimeStore {
                 )
 
                 guard state.activeModelDownloadID == downloadID else { return }
-                clearActiveModelDownload()
                 AppLogger.info("Downloaded model to \(modelURL.path)")
-                environment.showOverlay(.done(message: "Model ready"))
+                let processing = clearActiveModelDownload(verified: true)
+                if processing == nil {
+                    environment.showOverlay(.done(message: "Model ready"))
+                    _ = scheduleModelWarmupIfInstalled()
+                } else {
+                    environment.showOverlay(.done(message: "Transcribing meeting"))
+                }
                 environment.hideOverlayAfter(1.0)
-
-                environment.updateStateAfterModelChange()
-                _ = scheduleModelWarmupIfInstalled()
                 if model.id == VoicePenConfig.gigaAMModelId {
                     await environment.cleanupRetiredGigaAM()
                 }
+                await processing?.value
             } catch is CancellationError {
                 guard state.activeModelDownloadID == downloadID else { return }
                 clearActiveModelDownload()
@@ -382,6 +389,7 @@ final class AppModelRuntimeStore {
         AppLogger.info("Canceling model warmup because recording started")
         state.modelWarmupTask?.cancel()
         warmupGeneration = UUID()
+        environment.setModelRuntimeState(.notLoaded)
         send(.modelWarmupFinished)
     }
 
@@ -409,9 +417,15 @@ final class AppModelRuntimeStore {
         send(.meetingDiarizationModelWarmupFinished)
     }
 
-    private func clearActiveModelDownload() {
+    @discardableResult
+    private func clearActiveModelDownload(verified: Bool = false) -> Task<Void, Never>? {
+        let completion = onDownloadFinished
+        onDownloadFinished = nil
+        displayedDownloadPercent = nil
         send(.modelDownloadFinished)
         send(.setModelDownloadProgress(nil))
+        if verified { environment.updateStateAfterModelChange() }
+        return completion?(verified)
     }
 
     private func clearActiveMeetingDiarizationModelDownload() {
@@ -420,19 +434,28 @@ final class AppModelRuntimeStore {
     }
 
     private func handleModelDownloadEvent(_ event: ModelDownloadEvent) {
+        let fraction: Double?
+        let nextState: AppState
         switch event {
         case let .downloadingArtifact(_, progress):
-            send(.setModelDownloadProgress(progress))
-            environment.setAppState(.downloadingModel(progress: progress))
+            fraction = progress.flatMap { $0.isFinite ? min(1, max(0, $0)) : nil }
+            nextState = .downloadingModel(progress: fraction)
         case let .extractingArtifact(name):
-            send(.setModelDownloadProgress(nil))
-            environment.setAppState(.preparingModel("Extracting \(name)"))
+            fraction = nil
+            nextState = .preparingModel("Extracting \(name)")
         case .validating:
-            send(.setModelDownloadProgress(nil))
-            environment.setAppState(.preparingModel("Validating model"))
+            fraction = nil
+            nextState = .preparingModel("Validating model")
         case .completed:
-            send(.setModelDownloadProgress(nil))
-            environment.setAppState(.preparingModel("Model ready"))
+            fraction = nil
+            nextState = .preparingModel("Model ready")
+        }
+        send(.setModelDownloadProgress(fraction))
+        environment.setAppState(nextState)
+        let percent = fraction.map { Int(($0 * 100).rounded()) }
+        if percent != displayedDownloadPercent {
+            displayedDownloadPercent = percent
+            environment.showOverlay(.transcribing(stage: .loadingModel, progress: fraction))
         }
     }
 
@@ -495,5 +518,61 @@ final class AppModelRuntimeStore {
         let model: ModelManifestModel
         let language: String
         let timeout: Duration
+    }
+}
+
+nonisolated enum ModelResidency: Equatable {
+    case unavailable, cold, loading, ready, failed
+
+    init(modelID: String, installed: Bool, runtime: ModelRuntimeState) {
+        guard installed else {
+            self = .unavailable
+            return
+        }
+        switch runtime {
+        case .warming(let id) where id == modelID: self = .loading
+        case .ready(let id) where id == modelID: self = .ready
+        case .failed(let id, _) where id == modelID: self = .failed
+        default: self = .cold
+        }
+    }
+}
+
+nonisolated struct RecognitionCosts: Equatable {
+    let batchPerMinute: Double?
+    let streamFinishPerMinute: Double?
+
+    init(entries: [VoiceHistoryEntry], modelID: String) {
+        var batch = Measurement()
+        var streaming = Measurement()
+        for row in entries where row.modelMetadata?.modelId == modelID && row.status == .insertAttempted {
+            guard let audio = row.duration, audio.isFinite, audio > 0,
+                let processing = row.timings?.transcription, processing.isFinite, processing >= 0,
+                let streamed = row.timings?.usedStreaming
+            else { continue }
+            if streamed {
+                streaming.add(audio: audio, processing: processing)
+            } else {
+                batch.add(audio: audio, processing: processing)
+            }
+        }
+        batchPerMinute = batch.secondsPerMinute
+        streamFinishPerMinute = streaming.secondsPerMinute
+    }
+
+    private struct Measurement {
+        var totalAudio = 0.0
+        var totalProcessing = 0.0
+
+        mutating func add(audio: Double, processing: Double) {
+            totalAudio += audio
+            totalProcessing += processing
+        }
+
+        var secondsPerMinute: Double? {
+            guard totalAudio > 0, totalAudio.isFinite else { return nil }
+            let value = 60 * totalProcessing / totalAudio
+            return value.isFinite ? value : nil
+        }
     }
 }

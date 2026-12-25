@@ -8,6 +8,7 @@ final class VoiceHistoryStore: ObservableObject {
     @Published private(set) var storageStats = VoiceHistoryStorageStats()
     @Published private(set) var transcriptTextUIStates: [VoiceHistoryEntry.ID: TranscriptTextUIState] = [:]
 
+    private var calendarChanges: AnyCancellable?
     private let databaseURL: URL
     private let textStorageLimitBytes: Int
     private let textPayloadStorageLimitBytes: Int
@@ -26,6 +27,15 @@ final class VoiceHistoryStore: ObservableObject {
         self.textPayloadStorageLimitBytes = max(0, textPayloadStorageLimitBytes)
         self.textPruneBatchCount = max(1, textPruneBatchCount)
         self.textEvictionBatchCount = max(1, textEvictionBatchCount)
+        calendarChanges = NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
+            .merge(with: NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange))
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.refreshUsage() }
+            }
+    }
+
+    func refreshUsage(now: Date = Date(), calendar: Calendar = .current) {
+        usageStats = VoiceTranscriptionUsageStats(entries: entries, now: now, calendar: calendar)
     }
 
     func load() throws {

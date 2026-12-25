@@ -165,6 +165,17 @@ nonisolated final class SavedAudioArchive: SavedAudioArchiving, @unchecked Senda
         return url.appendingPathExtension(pathExtension)
     }
 
+    func usageBytes() throws -> Int64 {
+        try savedAudioFiles().reduce(Int64(0)) { $0 + $1.sizeBytes }
+    }
+
+    func usageLabel() throws -> String {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .binary
+        formatter.allowsNonnumericFormatting = false
+        return formatter.string(fromByteCount: try usageBytes())
+    }
+
     private func pruneIfNeeded(storageLimitGB: Int) throws {
         let limitBytes = storageLimitBytes(for: storageLimitGB)
         var files = try savedAudioFiles()

@@ -5,6 +5,17 @@ nonisolated struct ModelManifest: Codable, Equatable {
     var recommendedModel: ModelManifestModel
     var compatibleModels: [ModelManifestModel]
 
+    var pickerModels: [ModelManifestModel] {
+        func rank(_ model: ModelManifestModel) -> Int {
+            switch model.backendKind {
+            case .gigaAM: 0
+            case .nemotron: 1
+            default: 2
+            }
+        }
+        return compatibleModels.sorted { rank($0) < rank($1) }
+    }
+
     static let fallback = ModelManifest(
         schemaVersion: 2,
         recommendedModel: .fallback,

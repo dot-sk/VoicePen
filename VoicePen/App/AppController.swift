@@ -56,15 +56,23 @@ struct AppControllerStartTasks {
 struct MainWindowNavigationRequest: Equatable {
     let id: UUID
     let destination: MainWindowDestination
+    let entryID: UUID?
 
-    init(id: UUID = UUID(), destination: MainWindowDestination) {
+    var meetingID: UUID? { destination == .meetings ? entryID : nil }
+    var dictationID: UUID? { destination == .history ? entryID : nil }
+
+    init(id: UUID = UUID(), destination: MainWindowDestination, entryID: UUID? = nil) {
         self.id = id
         self.destination = destination
+        self.entryID = entryID
     }
 }
 
 enum MainWindowDestination: Equatable {
+    case settings
     case meetings
+    case history
+    case models
 }
 
 enum DictationRuntimeState: Equatable {
@@ -107,6 +115,7 @@ final class AppController: ObservableObject {
     private let transcriptionCancellationKeyMonitor: TranscriptionCancellationKeyMonitor
     private let modelDownloader: ModelDownloadClient
     private let modelWarmupClient: ModelWarmupClient?
+    let mediaTranscriber: TranscriptionClient?
     private let gigaAMDiagnosticsStore: NativeTranscriptionDiagnosticsStore?
     private let meetingDiarizationModelManager: MeetingDiarizationModelManaging?
     private let launchAtLogin: LaunchAtLoginClient
@@ -119,6 +128,7 @@ final class AppController: ObservableObject {
     private let meetingCaptureStartTimeout: Duration
     private let meetingMaximumRecordingDuration: TimeInterval
     private let meetingProcessingTimeout: Duration
+    private let waitForMeetingProcessingTimeout: @Sendable (Duration) async throws -> Void
     private let audioInputDeviceProvider: AudioInputDeviceProviding
     private let audioInputSelectionCoordinator: AudioInputSelectionCoordinator
     private let appVersionProvider: () -> String
@@ -126,6 +136,7 @@ final class AppController: ObservableObject {
     private let retiredModelCleanupFailureHandler: (Error) -> Void
     let historyStore: VoiceHistoryStore
     let meetingHistoryStore: MeetingHistoryStore?
+    lazy var quickHistory = QuickHistoryController(controller: self)
     let settingsStore: AppSettingsStore
 
     private var didStart = false
@@ -141,6 +152,7 @@ final class AppController: ObservableObject {
     private var isWaitingForCustomShortcut = false
     private var accessibilityPermissionPollingTask: Task<Void, Never>?
     private var audioInputDeviceObservation: AudioInputDeviceObservation?
+    private var displayedAudioInputs: AudioInputDeviceSnapshot?
     private var appActivationObserver: AnyCancellable?
     private var workspaceWakeObserver: AnyCancellable?
     private weak var meetingMicrophoneCapture: CoreAudioMicrophoneCapture?
@@ -151,48 +163,55 @@ final class AppController: ObservableObject {
     private static let microphonePermissionRequiredMessage = "Microphone permission is required to record dictation audio locally."
     private static let accessibilityPermissionRequiredMessage = "Text insertion permission is required so VoicePen can paste text into the active app."
 
-    private lazy var meetingStore = MeetingRecordingStore(
-        environment: MeetingRecordingStore.Environment(
-            meetingPipeline: meetingPipeline,
-            meetingHistoryStore: meetingHistoryStore,
-            permissions: permissions,
-            settingsStore: settingsStore,
-            userPrompts: userPrompts,
-            recordingReminderPresenter: meetingRecordingReminderPresenter,
-            captureStartTimeout: meetingCaptureStartTimeout,
-            maximumRecordingDuration: meetingMaximumRecordingDuration,
-            recordingReminderLeadTime: VoicePenConfig.meetingRecordingReminderLeadTime,
-            processingTimeout: meetingProcessingTimeout,
-            runningApplicationBundleIdentifiersProvider: meetingRunningApplicationBundleIdentifiersProvider,
-            canStartMeetingRecording: { [weak self] in
-                self?.canStartMeetingRecording ?? false
-            },
-            getAppState: { [weak self] in
-                self?.appState ?? .starting
-            },
-            setAppState: { [weak self] state in
-                self?.appState = state
-            },
-            setErrorMessage: { [weak self] message in
-                self?.errorMessage = message
-            },
-            setElapsedTime: { [weak self] elapsedTime in
-                self?.meetingElapsedTime = elapsedTime
-            },
-            setSourceStatus: { [weak self] status in
-                self?.meetingSourceStatus = status
-            },
-            setProcessingProgress: { [weak self] progress in
-                self?.meetingProcessingProgress = progress
-            },
-            presentError: { [weak self] error in
-                self?.setError(error)
-            },
-            refreshBaseState: { [weak self] in
-                self?.updateStateAfterModelChange()
-            }
+    private(set) lazy var meetingStore: MeetingRecordingStore = {
+        let store = MeetingRecordingStore(
+            environment: MeetingRecordingStore.Environment(
+                meetingPipeline: meetingPipeline,
+                meetingHistoryStore: meetingHistoryStore,
+                permissions: permissions,
+                settingsStore: settingsStore,
+                userPrompts: userPrompts,
+                recordingReminderPresenter: meetingRecordingReminderPresenter,
+                captureStartTimeout: meetingCaptureStartTimeout,
+                maximumRecordingDuration: meetingMaximumRecordingDuration,
+                recordingReminderLeadTime: VoicePenConfig.meetingRecordingReminderLeadTime,
+                processingTimeout: meetingProcessingTimeout,
+                waitForProcessingTimeout: waitForMeetingProcessingTimeout,
+                runningApplicationBundleIdentifiersProvider: meetingRunningApplicationBundleIdentifiersProvider,
+                canStartMeetingRecording: { [weak self] in
+                    self?.canStartMeetingRecording ?? false
+                },
+                getAppState: { [weak self] in
+                    self?.appState ?? .starting
+                },
+                setAppState: { [weak self] state in
+                    self?.appState = state
+                },
+                setErrorMessage: { [weak self] message in
+                    self?.errorMessage = message
+                },
+                setElapsedTime: { [weak self] elapsedTime in
+                    self?.meetingElapsedTime = elapsedTime
+                },
+                setSourceStatus: { [weak self] status in
+                    self?.meetingSourceStatus = status
+                },
+                setProcessingProgress: { [weak self] progress in
+                    self?.meetingProcessingProgress = progress
+                },
+                presentError: { [weak self] error in
+                    self?.setError(error)
+                },
+                refreshBaseState: { [weak self] in
+                    self?.updateStateAfterModelChange()
+                }
+            )
         )
-    )
+        store.onPendingRecording = { [weak self] entry in
+            self?.offerMeetingDownload(entry)
+        }
+        return store
+    }()
 
     var recommendedModel: ModelManifestModel {
         modelManifest.recommendedModel
@@ -209,6 +228,13 @@ final class AppController: ObservableObject {
 
     var historyURL: URL {
         paths.historyURL
+    }
+
+    func savedAudioUsage() async -> String? {
+        let archive = SavedAudioArchive(paths: paths)
+        return await Task.detached(priority: .utility) {
+            try? archive.usageLabel()
+        }.value
     }
 
     var savedAudioDirectory: URL {
@@ -251,6 +277,10 @@ final class AppController: ObservableObject {
         dictationRuntimeState == .starting
     }
 
+    private(set) var insertionFeedbackID: UUID?
+
+    func recordingLevel() -> Double { pipeline.recordingLevel() }
+
     var isDictationRecording: Bool {
         dictationRuntimeState == .recording
     }
@@ -275,12 +305,14 @@ final class AppController: ObservableObject {
         paths.userModelDirectory(for: selectedModel.id)
     }
 
-    var isModelInstalled: Bool {
-        switch selectedModel.backendKind {
+    var isModelInstalled: Bool { isInstalledModel(selectedModel) }
+
+    func isInstalledModel(_ model: ModelManifestModel) -> Bool {
+        switch model.backendKind {
         case .whisperCpp, .gigaAM, .nemotron:
-            selectedModel.isInstalled(paths: paths)
+            model.isInstalled(paths: paths)
         case .unsupported:
-            paths.existingModelDirectory(for: selectedModel.id) != nil
+            paths.existingModelDirectory(for: model.id) != nil
         }
     }
 
@@ -406,6 +438,7 @@ final class AppController: ObservableObject {
         transcriptionCancellationKeyMonitor: TranscriptionCancellationKeyMonitor,
         modelDownloader: ModelDownloadClient,
         modelWarmupClient: ModelWarmupClient? = nil,
+        mediaTranscriber: TranscriptionClient? = nil,
         gigaAMDiagnosticsStore: NativeTranscriptionDiagnosticsStore? = nil,
         meetingDiarizationModelManager: MeetingDiarizationModelManaging? = nil,
         launchAtLogin: LaunchAtLoginClient? = nil,
@@ -420,6 +453,7 @@ final class AppController: ObservableObject {
         meetingCaptureStartTimeout: Duration = VoicePenConfig.meetingCaptureStartTimeout,
         meetingMaximumRecordingDuration: TimeInterval = VoicePenConfig.meetingMaximumRecordingDuration,
         meetingProcessingTimeout: Duration = VoicePenConfig.meetingProcessingTimeout,
+        waitForMeetingProcessingTimeout: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         audioInputDeviceProvider: AudioInputDeviceProviding = CoreAudioInputDeviceProvider(),
         audioInputSelectionCoordinator: AudioInputSelectionCoordinator? = nil,
         appVersionProvider: @escaping () -> String = { VoicePenConfig.appVersion },
@@ -444,6 +478,7 @@ final class AppController: ObservableObject {
         self.transcriptionCancellationKeyMonitor = transcriptionCancellationKeyMonitor
         self.modelDownloader = modelDownloader
         self.modelWarmupClient = modelWarmupClient
+        self.mediaTranscriber = mediaTranscriber
         self.gigaAMDiagnosticsStore = gigaAMDiagnosticsStore
         self.meetingDiarizationModelManager = meetingDiarizationModelManager
         self.launchAtLogin = launchAtLogin ?? NoOpLaunchAtLoginClient()
@@ -456,6 +491,7 @@ final class AppController: ObservableObject {
         self.meetingCaptureStartTimeout = meetingCaptureStartTimeout
         self.meetingMaximumRecordingDuration = meetingMaximumRecordingDuration
         self.meetingProcessingTimeout = meetingProcessingTimeout
+        self.waitForMeetingProcessingTimeout = waitForMeetingProcessingTimeout
         self.audioInputDeviceProvider = audioInputDeviceProvider
         self.audioInputSelectionCoordinator =
             audioInputSelectionCoordinator
@@ -552,7 +588,10 @@ final class AppController: ObservableObject {
             modelDownloadTimeout: { modelDownloadTimeout },
             modelWarmupTimeout: { modelWarmupTimeout },
             lifecycleWarmupCooldown: { VoicePenConfig.modelWarmupLifecycleCooldown },
-            setAppState: { [weak self] in self?.appState = $0 },
+            setAppState: { [weak self] state in
+                guard let self, !appState.showsMeetingRecordingPanel else { return }
+                appState = state
+            },
             setModelRuntimeState: { [weak self] in self?.modelRuntimeState = $0 },
             setMeetingDiarizationModelRuntimeState: { [weak self] in self?.meetingDiarizationModelRuntimeState = $0 },
             setModelDownloadProgress: { [weak self] in self?.modelDownloadProgress = $0 },
@@ -562,8 +601,14 @@ final class AppController: ObservableObject {
             setErrorMessage: { [weak self] in self?.errorMessage = $0 },
             showOverlay: { [weak self] in self?.overlay.show($0) },
             hideOverlayAfter: { [weak self] in self?.overlay.hide(after: $0) },
-            updateStateAfterModelChange: { [weak self] in self?.updateStateAfterModelChange() },
-            updateStateAfterIncompleteModelDownload: { [weak self] in self?.updateStateAfterIncompleteModelDownload() },
+            updateStateAfterModelChange: { [weak self] in
+                guard let self, !appState.showsMeetingRecordingPanel else { return }
+                updateStateAfterModelChange()
+            },
+            updateStateAfterIncompleteModelDownload: { [weak self] in
+                guard let self, !appState.showsMeetingRecordingPanel else { return }
+                updateStateAfterIncompleteModelDownload()
+            },
             cleanupRetiredGigaAM: { [weak self] in await self?.cleanupRetiredGigaAM() },
             setError: { [weak self] in self?.setError($0) }
         )
@@ -574,7 +619,13 @@ final class AppController: ObservableObject {
         audioInputDeviceObservation?.cancel()
     }
 
-    static func live(paths: AppPaths = AppPaths(), modelManifest: ModelManifest? = nil, userConfigStore: UserConfigStore? = nil) -> AppController {
+    static func live(
+        paths: AppPaths = AppPaths(), modelManifest: ModelManifest? = nil, userConfigStore: UserConfigStore? = nil,
+        permissions: PermissionsClient = LivePermissionsClient(), userPrompts: UserPromptPresenter = NSAlertUserPromptPresenter(),
+        dictationRecorder: AudioRecordingClient? = nil,
+        meetingRecorder: MeetingRecordingClient? = nil, meetingTranscriber: TranscriptionClient? = nil,
+        enableMeetingStreaming: Bool = true
+    ) -> AppController {
         let modelManifest = modelManifest ?? LocalModelManifestStore().loadManifestOrDefault()
         let recommendedModel = modelManifest.recommendedModel
         let dictionaryStore = DictionaryStore(dictionaryURL: paths.dictionaryURL)
@@ -588,12 +639,14 @@ final class AppController: ObservableObject {
         let dictationMicrophoneCapture = CoreAudioMicrophoneCapture(
             inputDeviceResolver: audioInputSelectionCoordinator
         )
-        let recorder = LiveAudioRecordingClient(
-            tempDirectory: paths.tempAudioDirectory,
-            microphoneCapture: dictationMicrophoneCapture
-        )
-        let overlay = BottomOverlayWindowController(recordingLevelProvider: {
-            recorder.currentLevel()
+        let recorder =
+            dictationRecorder
+            ?? LiveAudioRecordingClient(
+                tempDirectory: paths.tempAudioDirectory,
+                microphoneCapture: dictationMicrophoneCapture
+            )
+        let overlay = BottomOverlayWindowController(recordingWaveformProvider: {
+            recorder.currentWaveform()
         })
         let microphoneDenoiser = RNNoiseAudioDenoiser(
             modelURL: RNNoiseAudioDenoiser.bundledModelURL()
@@ -634,7 +687,6 @@ final class AppController: ObservableObject {
             paths: paths, diagnosticsStore: gigaAMDiagnosticsStore, detectConfidentSpeech: { speechDetector.containsConfidentSpeech($0) })
         let inserter = PasteboardTextInsertionClient(restoreDelay: VoicePenConfig.clipboardRestoreDelay)
         let userConfigStore = userConfigStore ?? UserConfigStore()
-        let userPrompts = NSAlertUserPromptPresenter()
         var automaticRouting: AutomaticDictationRouting?
         #if DEBUG
             if let directory = ProcessInfo.processInfo.environment["VOICEPEN_TINYLID_DIRECTORY"], directory.hasPrefix("/") {
@@ -691,25 +743,44 @@ final class AppController: ObservableObject {
             audioFileIO: meetingAudioFileIO
         )
         let meetingCapture = CoreAudioMicrophoneCapture(inputDeviceResolver: audioInputSelectionCoordinator)
+        let streamCoordinator =
+            enableMeetingStreaming
+            ? MeetingStreamCoordinator(
+                directory: paths.tempAudioDirectory,
+                profile: {
+                    let model = modelManifest.compatibleModels.first { $0.id == settingsStore.selectedModelId } ?? recommendedModel
+                    guard model.backendKind == .gigaAM, model.isInstalled(paths: paths) else { return nil }
+                    return MeetingStreamProfile(
+                        model: model, language: settingsStore.transcriptionLanguage,
+                        dictionary: dictionaryStore.entries, leveling: settingsStore.meetingVoiceLevelingEnabled,
+                        denoising: settingsStore.dictationDenoisingEnabled, timecodes: settingsStore.meetingTranscriptTimecodesEnabled,
+                        speakers: settingsStore.meetingDiarizationEnabled)
+                },
+                recognize: { model, packets in
+                    try await nativeTranscriber.stream(model: model, packets: packets, preview: nil, meeting: true)
+                }) : nil
         let meetingPipeline = MeetingPipeline(
-            recorder: CompositeMeetingRecordingClient(
-                microphoneSource: CoreAudioMicrophoneMeetingAudioSource(
-                    tempDirectory: paths.tempAudioDirectory,
-                    audioFileIO: meetingAudioFileIO,
-                    microphoneCapture: meetingCapture,
-                    denoiserProvider: denoiserProvider
+            recorder: meetingRecorder
+                ?? CompositeMeetingRecordingClient(
+                    microphoneSource: CoreAudioMicrophoneMeetingAudioSource(
+                        tempDirectory: paths.tempAudioDirectory,
+                        audioFileIO: meetingAudioFileIO,
+                        microphoneCapture: meetingCapture,
+                        streamProvider: { streamCoordinator?.current },
+                        denoiserProvider: denoiserProvider
+                    ),
+                    systemAudioSource: CoreAudioSystemOutputSource(
+                        tempDirectory: paths.tempAudioDirectory,
+                        settingsProvider: {
+                            MeetingSystemAudioSourceSettings(
+                                mode: settingsStore.meetingSystemAudioSourceMode,
+                                selectedApps: settingsStore.meetingAudioAppSelections
+                            )
+                        },
+                        streamProvider: { streamCoordinator?.current },
+                        audioFileIO: meetingAudioFileIO
+                    )
                 ),
-                systemAudioSource: CoreAudioSystemOutputSource(
-                    tempDirectory: paths.tempAudioDirectory,
-                    settingsProvider: {
-                        MeetingSystemAudioSourceSettings(
-                            mode: settingsStore.meetingSystemAudioSourceMode,
-                            selectedApps: settingsStore.meetingAudioAppSelections
-                        )
-                    },
-                    audioFileIO: meetingAudioFileIO
-                )
-            ),
             microphoneDenoiserProvider: denoiserProvider,
             audioPreprocessor: meetingAudioPreprocessor,
             voiceLevelingProcessor: SystemVoiceLevelingProcessor(outputDirectory: paths.tempAudioDirectory),
@@ -723,10 +794,15 @@ final class AppController: ObservableObject {
                 mode: .rawMix
             ),
             audioFileIO: meetingAudioFileIO,
-            transcriber: transcriber,
+            transcriber: meetingTranscriber ?? transcriber,
             dictionaryStore: dictionaryStore,
             diarizer: meetingDiarizationClient,
             historyStore: meetingHistoryStore,
+            streamCoordinator: streamCoordinator,
+            missingModel: {
+                let model = modelManifest.compatibleModels.first { $0.id == settingsStore.selectedModelId } ?? recommendedModel
+                return model.isInstalled(paths: paths) ? nil : PendingMeetingModel(id: model.id, name: model.displayName)
+            },
             recoveryAudioStore: MeetingRecoveryAudioStore(directory: paths.meetingRecoveryDirectory),
             savedAudioScheduler: savedAudioScheduler,
             languageProvider: { settingsStore.transcriptionLanguage },
@@ -749,7 +825,7 @@ final class AppController: ObservableObject {
             pipeline: pipeline,
             meetingPipeline: meetingPipeline,
             hotkey: LivePushToTalkHotkeyClient(settingsStore: settingsStore),
-            permissions: LivePermissionsClient(),
+            permissions: permissions,
             dictionaryStore: dictionaryStore,
             inserter: inserter,
             overlay: overlay,
@@ -764,6 +840,7 @@ final class AppController: ObservableObject {
                 nativeDownloader: TranscribeModelDownloadClient(paths: paths)
             ),
             modelWarmupClient: transcriber,
+            mediaTranscriber: transcriber,
             gigaAMDiagnosticsStore: gigaAMDiagnosticsStore,
             meetingDiarizationModelManager: meetingDiarizationClient,
             launchAtLogin: LiveLaunchAtLoginClient(),
@@ -777,6 +854,7 @@ final class AppController: ObservableObject {
             settingsStore: settingsStore,
             modelManifest: modelManifest
         )
+        controller.meetingStore.enableIndicator()
         controller.meetingMicrophoneCapture = meetingCapture
         overlay.onCancelTranscription = { [weak controller] in
             controller?.cancelTranscription()
@@ -875,6 +953,7 @@ final class AppController: ObservableObject {
             .sink { [weak self] _ in
                 guard let controller = self else { return }
                 Task { @MainActor [controller] in
+                    controller.refreshAudioInputDevices()
                     controller.scheduleLifecycleModelWarmupIfPossible()
                     controller.meetingMicrophoneCapture?.invalidatePreparedState()
                     controller.invalidatePreparedRecordingAndPrepareIfPossible()
@@ -922,10 +1001,17 @@ final class AppController: ObservableObject {
         }
     }
 
-    private func refreshAudioInputDevices(_ snapshot: AudioInputDeviceSnapshot? = nil) {
-        let snapshot = snapshot ?? audioInputDeviceProvider.snapshot()
+    func refreshAudioInputDevices() {
+        applyAudioInputDevices(audioInputDeviceProvider.snapshot())
+    }
 
-        if case let .device(uid, lastKnownName) = audioInputSelectionCoordinator.currentSelection(),
+    @discardableResult
+    private func applyAudioInputDevices(_ snapshot: AudioInputDeviceSnapshot) -> Bool {
+        let selection = audioInputSelectionCoordinator.currentSelection()
+        guard snapshot != displayedAudioInputs || selection != audioInputSelection else { return false }
+        displayedAudioInputs = snapshot
+
+        if case let .device(uid, lastKnownName) = selection,
             let availableDevice = snapshot.devices.first(where: { $0.uid == uid }),
             availableDevice.displayName != lastKnownName
         {
@@ -949,13 +1035,14 @@ final class AppController: ObservableObject {
         case let .device(uid, _):
             isSelectedAudioInputAvailable = snapshot.devices.contains { $0.uid == uid }
         }
+        return true
     }
 
     private func startAudioInputDeviceObservation() {
         audioInputDeviceObservation?.cancel()
         audioInputDeviceObservation = audioInputDeviceProvider.observeChanges { [weak self] snapshot in
-            self?.refreshAudioInputDevices(snapshot)
-            self?.invalidatePreparedRecordingAndPrepareIfPossible()
+            guard let self, self.applyAudioInputDevices(snapshot) else { return }
+            self.invalidatePreparedRecordingAndPrepareIfPossible()
         }
     }
 
@@ -1001,6 +1088,7 @@ final class AppController: ObservableObject {
         var microphoneGranted = permissions.microphonePermissionStatus == .authorized
         if !microphoneGranted {
             microphoneGranted = await permissions.requestMicrophonePermission()
+            refreshAudioInputDevices()
             if !microphoneGranted {
                 appState = .missingMicrophonePermission
                 errorMessage = Self.microphonePermissionRequiredMessage
@@ -1056,6 +1144,14 @@ final class AppController: ObservableObject {
         cancelModelWarmup()
         let startID = UUID()
         activeRecordingStartID = startID
+        transcriptionCancellationKeyMonitor.install { [weak self] in
+            guard let self else { return }
+            if self.activeRecordingStartID == startID {
+                self.discardDictation()
+            } else if self.activeTranscriptionID == startID {
+                self.cancelTranscription()
+            }
+        }
         pipeline.setCaptureFailureHandler { [weak self] in
             guard let self, self.activeRecordingStartID == startID, self.dictationRuntimeState == .recording else { return }
             self.stopRecordingAndProcess()
@@ -1065,7 +1161,7 @@ final class AppController: ObservableObject {
         errorMessage = nil
 
         let task = Task { [weak self] in
-            guard let self else { return }
+            guard let self, activeRecordingStartID == startID else { return }
             do {
                 try await pipeline.start()
                 guard activeRecordingStartID == startID else { return }
@@ -1082,8 +1178,9 @@ final class AppController: ObservableObject {
                 activeRecordingStartID = nil
                 pendingStopAfterRecordingStart = nil
                 dictationRuntimeState = .idle
+                transcriptionCancellationKeyMonitor.uninstall()
                 if error is CancellationError {
-                    overlay.hide(after: 0)
+                    overlay.cancelFeedback()
                     schedulePrepareRecordingIfPossible()
                 } else {
                     presentDictationErrorPreservingMeetingState(error)
@@ -1094,8 +1191,26 @@ final class AppController: ObservableObject {
         return task
     }
 
+    private func discardDictation() {
+        activeRecordingStartID = nil
+        pendingStopAfterRecordingStart = nil
+        transcriptionCancellationKeyMonitor.uninstall()
+        let starting = recordingStartTask
+        starting?.cancel()
+        pipeline.endPreview()
+        overlay.cancelFeedback()
+        recordingStartTask = Task { [self] in
+            await starting?.value
+            await pipeline.discardRecording()
+            recordingStartTask = nil
+            dictationRuntimeState = .idle
+            schedulePrepareRecordingIfPossible()
+        }
+    }
+
     @discardableResult
     func stopRecordingAndProcess(releasedAt: ContinuousClock.Instant = .now) -> Task<Void, Never>? {
+        guard let startID = activeRecordingStartID else { return recordingStartTask }
         pipeline.endPreview()
         if dictationRuntimeState == .starting, let recordingStartTask {
             pendingStopAfterRecordingStart = pendingStopAfterRecordingStart ?? releasedAt
@@ -1116,13 +1231,12 @@ final class AppController: ObservableObject {
         }
 
         activeRecordingStartID = nil
-        return beginStopRecordingAndProcess(releasedAt: releasedAt)
+        return beginStopRecordingAndProcess(releasedAt: releasedAt, transcriptionID: startID)
     }
 
     @discardableResult
-    private func beginStopRecordingAndProcess(releasedAt: ContinuousClock.Instant) -> Task<Void, Never>? {
+    private func beginStopRecordingAndProcess(releasedAt: ContinuousClock.Instant, transcriptionID: UUID) -> Task<Void, Never>? {
         didHandleCurrentTranscriptionCancellation = false
-        let transcriptionID = UUID()
         let historyEntryID = UUID()
         activeTranscriptionID = transcriptionID
         activeTranscriptionHistoryEntryID = historyEntryID
@@ -1135,9 +1249,6 @@ final class AppController: ObservableObject {
 
             do {
                 dictationRuntimeState = .transcribing
-                transcriptionCancellationKeyMonitor.install { [weak self] in
-                    self?.cancelTranscription()
-                }
                 let result = try await pipeline.stopAndProcess(
                     archiveOwner: .voiceHistory(historyEntryID), releasedAt: releasedAt
                 )
@@ -1150,10 +1261,13 @@ final class AppController: ObservableObject {
                     updateStateAfterModelChange()
                 }
             } catch is CancellationError {
+                guard activeTranscriptionID == transcriptionID else { return }
                 handleTranscriptionCancellation()
             } catch let error as TranscriptionError {
+                guard activeTranscriptionID == transcriptionID else { return }
                 handleTranscriptionError(error, historyEntryID: historyEntryID)
             } catch {
+                guard activeTranscriptionID == transcriptionID else { return }
                 presentDictationErrorPreservingMeetingState(error)
             }
         }
@@ -1203,12 +1317,14 @@ final class AppController: ObservableObject {
         }
     }
 
+    var openMeetingWindow: (@MainActor () -> Void)?
+
     func setMeetingRecordingReminderClickAction(_ action: @escaping @MainActor () -> Void) {
         meetingRecordingReminderPresenter.setReminderClickAction(action)
     }
 
-    func requestMainWindowNavigation(_ destination: MainWindowDestination) {
-        mainWindowNavigationRequest = MainWindowNavigationRequest(destination: destination)
+    func requestMainWindowNavigation(_ destination: MainWindowDestination, entryID: UUID? = nil) {
+        mainWindowNavigationRequest = MainWindowNavigationRequest(destination: destination, entryID: entryID)
     }
 
     @discardableResult
@@ -1274,7 +1390,7 @@ final class AppController: ObservableObject {
         historyLimit: HistoryReviewLimit
     ) throws -> DictionaryImportPreview {
         let entries = try DictionaryCSVImporter.parse(csvText)
-        return try DictionaryImportPreviewBuilder().build(
+        return try dictionaryStore.makeImportPreviewBuilder().build(
             currentEntries: dictionaryStore.entries,
             pendingEntries: entries,
             historyEntries: historyStore.entries,
@@ -1287,7 +1403,7 @@ final class AppController: ObservableObject {
         historyLimit: HistoryReviewLimit
     ) throws -> DictionaryImportPreview {
         let entries = try DictionaryCSVImporter.parse(fileURL: fileURL)
-        return try DictionaryImportPreviewBuilder().build(
+        return try dictionaryStore.makeImportPreviewBuilder().build(
             currentEntries: dictionaryStore.entries,
             pendingEntries: entries,
             historyEntries: historyStore.entries,
@@ -1429,6 +1545,7 @@ final class AppController: ObservableObject {
     func requestMicrophonePermission() {
         Task {
             let granted = await permissions.requestMicrophonePermission()
+            refreshAudioInputDevices()
             guard granted else {
                 appState = .missingMicrophonePermission
                 return
@@ -1467,6 +1584,7 @@ final class AppController: ObservableObject {
     }
 
     func refreshPermissionState() {
+        refreshAudioInputDevices()
         guard dictationRuntimeState == .idle,
             appState != .meetingRecording,
             appState != .meetingProcessing,
@@ -1577,8 +1695,15 @@ final class AppController: ObservableObject {
     }
 
     @discardableResult
-    func startMeetingRecording() -> Task<Void, Never>? {
-        meetingStore.start()
+    func startMeetingRecording(fromMenu: Bool = false) -> Task<Void, Never>? {
+        guard let start = meetingStore.start() else { return nil }
+        guard fromMenu else { return start }
+        return Task { [weak self] in
+            await start.value
+            guard let self, appState == .meetingRecording, !isModelInstalled, dictationRuntimeState == .idle else { return }
+            overlay.show(.done(message: "Recording · Download \(selectedModel.displayName) later to transcribe."))
+            overlay.hide(after: 5)
+        }
     }
 
     @discardableResult
@@ -1616,12 +1741,54 @@ final class AppController: ObservableObject {
     @discardableResult
     func retryMeetingProcessing(_ entry: MeetingHistoryEntry) -> Task<Void, Never>? {
         do {
-            let resolvedEntry = try meetingHistoryStore?.loadEntry(id: entry.id) ?? entry
+            guard let resolvedEntry = try meetingHistoryStore?.loadEntry(id: entry.id) else { return nil }
+            guard resolvedEntry.recoveryAudio?.isAvailableForRetry() == true else {
+                throw MeetingRecordingError.recoveryAudioUnavailable
+            }
+            if !isModelInstalled {
+                return offerMeetingDownload(resolvedEntry)
+            }
             return meetingStore.retry(resolvedEntry)
         } catch {
             setError(error)
             return nil
         }
+    }
+
+    @discardableResult
+    private func offerMeetingDownload(_ entry: MeetingHistoryEntry) -> Task<Void, Never>? {
+        guard let audio = entry.recoveryAudio, audio.isAvailableForRetry() else { return nil }
+        let model = selectedModel
+        let action = isModelInstalled ? "Transcribe" : "Download & Transcribe"
+        let response = userPrompts.showAlert(
+            messageText: "Recording saved",
+            informativeText:
+                "Audio available until \(audio.expiresAt.formatted(date: .abbreviated, time: .shortened)). Transcribe this meeting with \(model.displayName) (\(model.sizeLabel))?",
+            style: .informational, buttons: [action, "Later", "Open Meeting"], activateBeforeShowing: true)
+        if response == .alertThirdButtonReturn {
+            requestMainWindowNavigation(.meetings, entryID: entry.id)
+            openMeetingWindow?()
+        }
+        guard response == .alertFirstButtonReturn, selectedModel.id == model.id,
+            let stored = try? meetingHistoryStore?.loadEntry(id: entry.id),
+            stored.recoveryAudio?.isAvailableForRetry() == true
+        else {
+            meetingStore.invalidateContinuation()
+            return nil
+        }
+        if isModelInstalled { return meetingStore.retry(stored) }
+        guard !appState.showsMeetingRecordingPanel else { return nil }
+        let download = modelRuntimeStore.isDownloadingModel ? modelRuntimeStore.state.modelDownloadTask : downloadModel()
+        guard let download, modelRuntimeStore.downloadingModelID == model.id else { return nil }
+        meetingStore.waitForDownload(entryID: entry.id)
+        modelRuntimeStore.onDownloadFinished = { [weak self] verified in
+            guard let self else { return nil }
+            let eligible =
+                verified && selectedModel.id == model.id && isModelInstalled
+                && dictationRuntimeState == .idle && !appState.showsMeetingRecordingPanel
+            return meetingStore.finishDownload(eligible: eligible)
+        }
+        return download
     }
 
     func deleteMeetingEntry(id: MeetingHistoryEntry.ID) {
@@ -1676,6 +1843,7 @@ final class AppController: ObservableObject {
             else {
                 throw TranscriptionError.modelLoadFailed("No available local model supports \(language).")
             }
+            meetingStore.invalidateContinuation()
             try settingsStore.updateRecognitionSelection(selection)
             refreshPermissionState()
             return modelRuntimeStore.scheduleModelWarmupIfInstalled()
@@ -1702,6 +1870,7 @@ final class AppController: ObservableObject {
             guard let model = modelManifest.compatibleModels.first(where: { $0.id == modelId }) else {
                 throw TranscriptionError.unsupportedModel(modelId)
             }
+            meetingStore.invalidateContinuation()
             try settingsStore.updateRecognitionSelection(
                 settingsStore.recognitionSelection.selectingModel(model, models: modelManifest.compatibleModels))
             refreshPermissionState()
@@ -1966,8 +2135,7 @@ final class AppController: ObservableObject {
         guard !didHandleCurrentTranscriptionCancellation else { return }
 
         didHandleCurrentTranscriptionCancellation = true
-        overlay.show(.done(message: "Canceled"))
-        overlay.hide(after: 0.7)
+        overlay.cancelFeedback()
         if !isMeetingCaptureActive {
             updateStateAfterModelChange()
         }
@@ -2014,6 +2182,7 @@ final class AppController: ObservableObject {
     private func recordHistory(for result: DictationPipelineResult, id: VoiceHistoryEntry.ID = UUID()) {
         let status: VoiceHistoryStatus
         if result.didAttemptInsertion {
+            insertionFeedbackID = id
             status = .insertAttempted
         } else {
             status = .empty

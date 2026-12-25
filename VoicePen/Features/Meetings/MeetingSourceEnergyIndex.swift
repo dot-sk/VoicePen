@@ -64,6 +64,13 @@ struct MeetingSourceEnergyProfile {
         audioFileIO: MeetingAudioFileIO
     ) {
         guard span.duration > 0, binDuration > 0 else { return nil }
+        if let bins = span.streamedEnergy, binDuration == 0.1 {
+            self.startOffset = span.startOffset
+            self.duration = span.duration
+            self.binDuration = binDuration
+            self.bins = bins
+            return
+        }
         guard let frameLevelWindow = try? audioFileIO.averageAbsoluteFrameLevels(for: span) else { return nil }
 
         let binCount = max(1, Int((span.duration / binDuration).rounded(.up)))
@@ -121,7 +128,10 @@ struct MeetingSourceEnergyProfile {
 
         var firstActiveStart: TimeInterval?
         var lastActiveEnd: TimeInterval?
-        for (index, energy) in bins.enumerated() where energy > threshold {
+        let first = max(0, Int(((overlapStart - startOffset) / binDuration).rounded(.down)) - 1)
+        let end = min(bins.count, Int(((overlapEnd - startOffset) / binDuration).rounded(.up)) + 1)
+        guard first < end else { return nil }
+        for index in first..<end where bins[index] > threshold {
             let binStart = startOffset + (Double(index) * binDuration)
             let binEnd = min(profileEnd, binStart + binDuration)
             let binOverlapStart = max(overlapStart, binStart)

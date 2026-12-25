@@ -15,6 +15,7 @@ nonisolated struct VoiceTranscriptionUsageStats: Equatable, Sendable {
     let activity30Day: VoiceThirtyDayActivityStats
     let activity12Month: VoiceTwelveMonthActivityStats
     let milestones: [VoiceUsageMilestone]
+    private(set) var report = DictationActivity()
 
     init(
         totalDuration: TimeInterval = 0,
@@ -56,13 +57,26 @@ nonisolated struct VoiceTranscriptionUsageStats: Equatable, Sendable {
         let weekStartDate = Self.weekStart(containing: now, calendar: calendar)
         let thirtyDayStartDate = calendar.date(byAdding: .day, value: -29, to: today) ?? today
         let twelveMonthStartDate = Self.startOfMonth(now, offsetBy: -11, calendar: calendar)
+        var reportBuilder = DictationActivity.Builder(today: today, calendar: calendar)
         let usage = Self.aggregateUsage(
             from: entries,
+            report: &reportBuilder,
             weekStartDate: weekStartDate,
             throughDate: now,
             calendar: calendar
         )
 
+        if !entries.isEmpty {
+            let previousBest = usage.activityDailyUsageTotals.filter { $0.key < today }.max { a, b in
+                a.value.wordCount == b.value.wordCount ? a.key < b.key : a.value.wordCount < b.value.wordCount
+            }
+            report = DictationActivity(
+                builder: reportBuilder, calendar: calendar, today: today,
+                totals: { date in
+                    guard let day = usage.activityDailyUsageTotals[date] else { return .init() }
+                    return .init(words: day.wordCount, count: day.sessionCount, seconds: day.duration)
+                }, priorBest: previousBest?.key)
+        }
         totalDuration = usage.totalDuration
         transcribedSessionCount = usage.transcribedSessionCount
         totalWordCount = usage.totalWordCount
@@ -194,7 +208,7 @@ nonisolated struct VoiceTranscriptionUsageStats: Equatable, Sendable {
 
     nonisolated private static func shouldCount(_ entry: VoiceHistoryEntry) -> Bool {
         guard entry.status != .failed else { return false }
-        guard let duration = entry.duration, duration > 0 else { return false }
+        guard let duration = entry.duration, duration.isFinite, duration > 0 else { return false }
         return true
     }
 
@@ -242,6 +256,7 @@ nonisolated struct VoiceTranscriptionUsageStats: Equatable, Sendable {
 
     private static func aggregateUsage(
         from entries: [VoiceHistoryEntry],
+        report: inout DictationActivity.Builder,
         weekStartDate: Date,
         throughDate: Date,
         calendar: Calendar
@@ -265,6 +280,9 @@ nonisolated struct VoiceTranscriptionUsageStats: Equatable, Sendable {
 
             let day = calendar.startOfDay(for: entry.createdAt)
             guard day <= throughDate else { return }
+            if day < throughDate {
+                report.record(entry, day: day, words: wordCount, seconds: duration, calendar: calendar)
+            }
             aggregation.dailyUsageTotals[day, default: DailyUsageTotals()].add(
                 wordCount: wordCount,
                 duration: duration

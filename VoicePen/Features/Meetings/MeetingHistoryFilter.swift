@@ -24,8 +24,9 @@ nonisolated enum MeetingHistorySearchDocument {
             entry.transcriptText,
             entry.previewText,
             entry.errorMessage ?? "",
-            entry.status.title,
+            entry.displayStatus,
             durationText(entry.duration),
+            entry.recoveryAudio?.pendingModel?.name ?? "",
             entry.modelMetadata?.displayName ?? ""
         ]
 

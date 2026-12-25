@@ -1,62 +1,75 @@
 import AppKit
+import Observation
 import STTextView
 import SwiftUI
 
 struct TranscriptTextEditor: View {
-    let fileName: String
+    let heading: TranscriptHeading
     let text: String
     let textSnapshot: TranscriptTextSnapshot
     let selectionResetID: UUID
     let copyAction: () -> Void
     var isSecondaryText = false
     var isCopyDisabled = false
-    var showsLineNumbers = true
-    var showsBorder = true
     var reviewHints: [WordConfidence] = []
+    var addToDictionary: ((String) -> Void)?
+    @State private var finder = TranscriptMatches()
+    @State private var query = ""
+    @State private var source = TranscriptSelectionSource()
     @Environment(\.voicePenTheme) private var theme
     @State private var copyFeedbackTrigger = 0
-    @State private var isCopyButtonHovered = false
-
-    private let footerHeight: CGFloat = 26
-    private let footerDividerHeight: CGFloat = 1
-
-    private var footerReservedHeight: CGFloat {
-        footerHeight + footerDividerHeight
-    }
+    @FocusState private var isFinding: Bool
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-                .zIndex(1)
-
-            Divider()
-                .zIndex(1)
-
-            ZStack(alignment: .bottom) {
+            VStack(alignment: .leading, spacing: 0) {
+                headingView
                 ReadOnlyTranscriptTextView(
                     text: text,
                     textSnapshot: textSnapshot,
                     selectionResetID: selectionResetID,
                     foregroundColor: isSecondaryText ? .secondaryLabelColor : .labelColor,
-                    bottomContentInset: footerReservedHeight,
                     copyFullTranscriptAction: copyTranscriptWithFeedback,
-                    showsLineNumbers: showsLineNumbers,
-                    reviewHints: reviewHints
+                    isMeeting: heading.isMeeting,
+                    reviewHints: reviewHints,
+                    finder: finder,
+                    source: source,
+                    addToDictionary: addToDictionary
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                footerOverlay
+                .frame(maxWidth: .infinity)
+                .clipped()
+                if let addToDictionary {
+                    HStack(spacing: 9) {
+                        Button("Add to Dictionary") {
+                            if let word = source.selected { addToDictionary(word) }
+                        }
+                        .controlSize(.large)
+                        .disabled(!source.hasSelection)
+                        .help("Add selected words to the dictionary")
+                        if !source.hasSelection {
+                            Text("Select text to add a rule")
+                                .font(.callout)
+                                .foregroundStyle(theme.textSecondary)
+                        }
+                    }
+                    .padding(.top, 28)
+                }
             }
-            .clipped()
+            .frame(maxWidth: 610, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.horizontal, 38)
+            .padding(.top, 26)
+            findBar
+                .frame(maxWidth: 640)
+                .padding(.horizontal, 22)
+                .padding(.top, 16)
+                .padding(.bottom, 16)
         }
-        .background(theme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 6))
-        .overlay {
-            if showsBorder {
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(theme.border, lineWidth: 1)
-            }
+        .onChange(of: query) { _, value in finder = TranscriptMatches(text: text, query: value) }
+        .onChange(of: selectionResetID) { _, _ in
+            query = ""
+            finder = TranscriptMatches()
         }
+        .onChange(of: textSnapshot) { _, _ in finder = TranscriptMatches(text: text, query: query) }
         .background {
             TranscriptCopyShortcutMonitor(
                 isEnabled: !isCopyDisabled,
@@ -66,138 +79,83 @@ struct TranscriptTextEditor: View {
         }
     }
 
-    private var header: some View {
-        HStack {
+    private var headingView: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(heading.title)
+                    .font(.system(size: 25, weight: .bold))
+                    .tracking(-0.65)
+                    .accessibilityAddTraits(.isHeader)
+                    .help(heading.exactDate)
+                Text(heading.summary)
+                    .font(.system(size: 13))
+                    .foregroundStyle(theme.textSecondary)
+            }
+            Spacer(minLength: 0)
             CopyButton(
-                title: "Copy",
-                copiedTitle: "Copied",
-                systemImage: "doc.on.doc",
-                presentation: .label,
+                title: "Copy (⌘C)",
                 isDisabled: isCopyDisabled,
                 feedbackTrigger: copyFeedbackTrigger,
                 action: copyAction
             )
-            .buttonStyle(.borderless)
-            .controlSize(.small)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(copyButtonBackgroundColor)
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .stroke(theme.border, lineWidth: 1)
-            }
-            .onHover { isCopyButtonHovered = $0 }
-            .animation(.easeOut(duration: 0.12), value: isCopyButtonHovered)
-
-            Spacer()
+            .transcriptGlassButton()
         }
-        .padding(.horizontal, 10)
-        .frame(height: 34)
-        .background(headerBackgroundColor)
+        .padding(.bottom, 25)
     }
 
-    private var footerOverlay: some View {
-        VStack(spacing: 0) {
-            Divider()
-            footer
-        }
-        .background(statusLineBackgroundColor)
-        .frame(maxWidth: .infinity, alignment: .bottom)
-        .zIndex(1)
-    }
-
-    private var footer: some View {
-        HStack(spacing: 0) {
-            statusSegment(
-                "READONLY",
-                foreground: Color(nsColor: .selectedMenuItemTextColor),
-                background: theme.blue,
-                weight: .semibold,
-                showsChevron: true
-            )
-            .zIndex(1)
-
-            statusSegment(
-                fileName,
-                foreground: .primary,
-                background: theme.border.opacity(theme.isDark ? 0.50 : 0.45),
-                weight: .medium,
-                maxWidth: .infinity,
-                showsChevron: true
-            )
-            .zIndex(0)
-
-            HStack(spacing: 10) {
-                statusMetric("\(metrics.lineCount)L")
-                statusMetric("\(metrics.characterCount)C")
+    private var findBar: some View {
+        HStack(spacing: 10) {
+            TextField("Find in transcript", text: $query)
+                .textFieldStyle(.plain)
+                .focused($isFinding)
+                .onSubmit { finder.advance(1) }
+                .font(.system(size: 14))
+            if !query.isEmpty {
+                Text(finder.selected == nil ? "No matches" : "\(finder.index + 1) / \(finder.ranges.count)")
+                    .foregroundStyle(theme.textSecondary)
+                    .monospacedDigit()
+                Button {
+                    query = ""
+                } label: {
+                    Label("Clear search", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
+                }
+                .foregroundStyle(theme.textSecondary)
+                .help("Clear search")
+                Button {
+                    finder.advance(-1)
+                } label: {
+                    Label("Previous match", systemImage: "arrow.up").labelStyle(.iconOnly)
+                }
+                .disabled(finder.ranges.isEmpty)
+                .help("Previous match")
             }
-            .padding(.horizontal, 10)
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: footerHeight)
-        .background(statusLineBackgroundColor)
-        .textSelection(.enabled)
-    }
-
-    private var metrics: TranscriptEditorMetrics {
-        textSnapshot.metrics
-    }
-
-    private var copyButtonBackgroundColor: Color {
-        if isCopyDisabled {
-            return theme.surfaceElevated.opacity(0.6)
-        }
-
-        return isCopyButtonHovered
-            ? theme.blue.opacity(theme.isDark ? 0.20 : 0.12)
-            : theme.surfaceElevated
-    }
-
-    private var headerBackgroundColor: Color {
-        theme.surfaceElevated
-    }
-
-    private var statusLineFont: Font {
-        .system(size: 11, design: .monospaced)
-    }
-
-    private var statusLineBackgroundColor: Color {
-        theme.surfaceElevated
-    }
-
-    private func statusMetric(_ text: String) -> some View {
-        Text(text)
-            .font(statusLineFont)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private func statusSegment(
-        _ text: String,
-        foreground: Color,
-        background: Color,
-        weight: Font.Weight,
-        maxWidth: CGFloat? = nil,
-        showsChevron: Bool
-    ) -> some View {
-        Text(text)
-            .font(statusLineFont.weight(weight))
-            .foregroundStyle(foreground)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .padding(.leading, 10)
-            .padding(.trailing, showsChevron ? 20 : 10)
-            .frame(maxWidth: maxWidth, alignment: .leading)
-            .frame(height: footerHeight)
-            .background {
-                StatusLineSegmentShape(chevronWidth: showsChevron ? 13 : 0)
-                    .fill(background)
+            Button {
+                if query.isEmpty { isFinding = true } else { finder.advance(1) }
+            } label: {
+                Label(query.isEmpty ? "Find in transcript" : "Next match", systemImage: "arrow.down")
+                    .labelStyle(.iconOnly)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 30, height: 30)
+                    .background(theme.actionFill, in: Circle())
             }
-            .fixedSize(horizontal: maxWidth == nil, vertical: false)
+            .disabled(!query.isEmpty && finder.ranges.isEmpty)
+            .help(query.isEmpty ? "Find in transcript" : "Next match (↩)")
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 20)
+        .padding(.trailing, 9)
+        .frame(height: 46)
+        .background {
+            if #available(macOS 26, *) {
+                Color.clear.glassEffect(.regular, in: Capsule())
+            } else {
+                Capsule().fill(.regularMaterial)
+            }
+        }
+        .overlay {
+            if isFinding { Capsule().stroke(theme.blue, lineWidth: 2) }
+        }
     }
 
     private func copyTranscriptWithFeedback() {
@@ -210,37 +168,17 @@ struct TranscriptTextEditor: View {
     }
 }
 
-nonisolated private struct StatusLineSegmentShape: Shape {
-    let chevronWidth: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        let pointWidth = min(max(chevronWidth, 0), rect.width)
-        var path = Path()
-
-        path.move(to: rect.origin)
-        path.addLine(to: CGPoint(x: rect.maxX - pointWidth, y: rect.minY))
-        if pointWidth > 0 {
-            path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
-            path.addLine(to: CGPoint(x: rect.maxX - pointWidth, y: rect.maxY))
-        } else {
-            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        }
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-        path.closeSubpath()
-
-        return path
-    }
-}
-
 private struct ReadOnlyTranscriptTextView: NSViewRepresentable {
     let text: String
     let textSnapshot: TranscriptTextSnapshot
     let selectionResetID: UUID
     let foregroundColor: NSColor
-    let bottomContentInset: CGFloat
     let copyFullTranscriptAction: () -> Void
-    let showsLineNumbers: Bool
+    let isMeeting: Bool
     let reviewHints: [WordConfidence]
+    let finder: TranscriptMatches
+    let source: TranscriptSelectionSource
+    let addToDictionary: ((String) -> Void)?
 
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = CopyableTranscriptSTTextView.scrollableTextView()
@@ -249,7 +187,6 @@ private struct ReadOnlyTranscriptTextView: NSViewRepresentable {
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
-        applyScrollInsets(to: scrollView)
 
         guard let textView = scrollView.documentView as? CopyableTranscriptSTTextView else {
             return scrollView
@@ -261,16 +198,17 @@ private struct ReadOnlyTranscriptTextView: NSViewRepresentable {
         textView.backgroundColor = .clear
         textView.isHorizontallyResizable = false
         textView.isVerticallyResizable = true
-        textView.showsLineNumbers = showsLineNumbers
         textView.highlightSelectedLine = false
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
         textView.isAutomaticTextCompletionEnabled = false
-        textView.textContainer.lineFragmentPadding = 12
+        textView.textContainer.lineFragmentPadding = 0
         textView.copyFullTranscriptAction = copyFullTranscriptAction
+        textView.addCorrection = addToDictionary
+        source.view = textView
 
         applyStyle(to: textView)
-        applyText(to: textView)
+        applyText(to: textView, refreshDocument: true)
         context.coordinator.recordDisplayedTranscript(selectionResetID: selectionResetID, textSnapshot: textSnapshot)
         context.coordinator.resetSelection(in: textView)
         context.coordinator.recordStyle(hints: reviewHints, color: foregroundColor)
@@ -285,8 +223,8 @@ private struct ReadOnlyTranscriptTextView: NSViewRepresentable {
 
         textView.backgroundColor = .clear
         textView.copyFullTranscriptAction = copyFullTranscriptAction
-        textView.showsLineNumbers = showsLineNumbers
-        applyScrollInsets(to: scrollView)
+        textView.addCorrection = addToDictionary
+        source.view = textView
 
         let textDidChange = !context.coordinator.isDisplaying(textSnapshot)
         let shouldResetSelection = context.coordinator.shouldResetSelection(
@@ -294,11 +232,13 @@ private struct ReadOnlyTranscriptTextView: NSViewRepresentable {
             textSnapshot: textSnapshot
         )
 
+        let searchChanged = context.coordinator.matches != finder
         let styleDidChange = !context.coordinator.isDisplayingStyle(hints: reviewHints, color: foregroundColor)
-        if textDidChange || styleDidChange {
+        if textDidChange || styleDidChange || searchChanged {
+            context.coordinator.matches = finder
             let selection = textView.textSelection
             applyStyle(to: textView)
-            applyText(to: textView)
+            applyText(to: textView, refreshDocument: textDidChange || styleDidChange)
             if !textDidChange && !shouldResetSelection { textView.textSelection = selection }
             context.coordinator.recordStyle(hints: reviewHints, color: foregroundColor)
         } else {
@@ -309,6 +249,9 @@ private struct ReadOnlyTranscriptTextView: NSViewRepresentable {
             context.coordinator.resetSelection(in: textView)
             context.coordinator.recordDisplayedTranscript(selectionResetID: selectionResetID, textSnapshot: textSnapshot)
         }
+        if searchChanged, !shouldResetSelection, let match = finder.selected {
+            textView.scrollRangeToVisible(match)
+        }
     }
 
     func makeCoordinator() -> Coordinator {
@@ -316,16 +259,14 @@ private struct ReadOnlyTranscriptTextView: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
-        CGSize(
-            width: proposal.width ?? nsView.frame.width,
-            height: proposal.height ?? nsView.frame.height
-        )
-    }
+        let width = proposal.width ?? nsView.frame.width
+        let height = proposal.height ?? nsView.frame.height
+        guard addToDictionary != nil, textSnapshot.metrics.characterCount < 1_000,
+            width.isFinite, width > 0, let textView = nsView.documentView as? CopyableTranscriptSTTextView
+        else { return CGSize(width: width, height: height) }
 
-    private func applyScrollInsets(to scrollView: NSScrollView) {
-        let insets = NSEdgeInsets(top: 0, left: 0, bottom: bottomContentInset, right: 0)
-        scrollView.contentInsets = insets
-        scrollView.scrollerInsets = insets
+        let contentHeight = context.coordinator.contentHeight(of: textView.formattedTranscript, width: width)
+        return CGSize(width: width, height: min(height, contentHeight))
     }
 
     private func applyStyle(to textView: STTextView) {
@@ -337,9 +278,24 @@ private struct ReadOnlyTranscriptTextView: NSViewRepresentable {
         }
     }
 
-    private func applyText(to textView: STTextView) {
-        let attributedText = TranscriptReviewText.attributedText(text, hints: reviewHints, font: Self.editorFont, foregroundColor: foregroundColor)
-        textView.attributedText = attributedText
+    private func applyText(to textView: CopyableTranscriptSTTextView, refreshDocument: Bool) {
+        if refreshDocument {
+            textView.originalText = text
+            textView.formattedTranscript =
+                isMeeting
+                ? TranscriptReviewText.meetingText(text, font: Self.editorFont, foregroundColor: foregroundColor)
+                : TranscriptReviewText.attributedText(text, hints: reviewHints, font: Self.editorFont, foregroundColor: foregroundColor)
+        }
+        if finder.ranges.isEmpty {
+            textView.attributedText = textView.formattedTranscript
+        } else {
+            let highlighted = NSMutableAttributedString(attributedString: textView.formattedTranscript)
+            for (index, range) in finder.ranges.enumerated() where NSMaxRange(range) <= highlighted.length {
+                let color = NSColor.systemYellow.withAlphaComponent(index == finder.index ? 0.62 : 0.24)
+                highlighted.addAttribute(.backgroundColor, value: color, range: range)
+            }
+            textView.attributedText = highlighted
+        }
         textView.toolTip = reviewHints.isEmpty ? nil : TranscriptReviewText.explanation
         textView.setAccessibilityHelp(reviewHints.isEmpty ? nil : TranscriptReviewText.explanation)
         textView.needsLayout = true
@@ -349,16 +305,29 @@ private struct ReadOnlyTranscriptTextView: NSViewRepresentable {
     }
 
     private static var editorFont: NSFont {
-        NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        NSFont.systemFont(ofSize: 16, weight: .regular)
     }
 
     @MainActor
     final class Coordinator {
+        var matches = TranscriptMatches()
         private var displayedSelectionResetID: UUID?
         private(set) var displayedTextRevision: Int?
         private var displayedTextFingerprint: Int?
         private var displayedHints: [WordConfidence] = []
         private var displayedColor: NSColor?
+        private var measuredTextSize: CGSize?
+
+        func contentHeight(of transcript: NSAttributedString, width: CGFloat) -> CGFloat {
+            if let measuredTextSize, measuredTextSize.width == width { return measuredTextSize.height }
+            let bounds = transcript.boundingRect(
+                with: CGSize(width: width, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading]
+            )
+            let height = ceil(bounds.height) + 10
+            measuredTextSize = CGSize(width: width, height: height)
+            return height
+        }
 
         func recordStyle(hints: [WordConfidence], color: NSColor) {
             displayedHints = hints
@@ -370,6 +339,7 @@ private struct ReadOnlyTranscriptTextView: NSViewRepresentable {
         }
 
         func recordDisplayedTranscript(selectionResetID: UUID, textSnapshot: TranscriptTextSnapshot) {
+            measuredTextSize = nil
             displayedSelectionResetID = selectionResetID
             displayedTextRevision = textSnapshot.revision
             displayedTextFingerprint = textSnapshot.fingerprint
@@ -397,7 +367,49 @@ private struct ReadOnlyTranscriptTextView: NSViewRepresentable {
     }
 }
 
+@Observable @MainActor
+private final class TranscriptSelectionSource {
+    @ObservationIgnored weak var view: CopyableTranscriptSTTextView? {
+        didSet {
+            guard view !== oldValue else { return }
+            if let oldValue { NotificationCenter.default.removeObserver(self, name: STTextView.didChangeSelectionNotification, object: oldValue) }
+            if let view {
+                NotificationCenter.default.addObserver(self, selector: #selector(selectionChanged(_:)), name: STTextView.didChangeSelectionNotification, object: view)
+            }
+        }
+    }
+    var hasSelection = false
+    var selected: String? { view?.selectedWords }
+
+    @objc private func selectionChanged(_ notification: Notification) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            hasSelection = (view?.textSelection.length ?? 0) > 0
+        }
+    }
+}
+
 private final class CopyableTranscriptSTTextView: STTextView {
+    var originalText = ""
+    var formattedTranscript = NSAttributedString(string: "")
+    var addCorrection: ((String) -> Void)?
+    var selectedWords: String? {
+        guard let word = TranscriptReviewText.selectedPlainText(originalText, range: textSelection)?.trimmed, !word.isEmpty else { return nil }
+        return word
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event)
+        if addCorrection != nil, selectedWords != nil {
+            menu?.addItem(withTitle: "Add to Dictionary", action: #selector(addSelectedWords), keyEquivalent: "").target = self
+        }
+        return menu
+    }
+
+    @objc private func addSelectedWords() {
+        if let selectedWords { addCorrection?(selectedWords) }
+    }
+
     var copyFullTranscriptAction: (() -> Void)?
 
     override var mouseDownCanMoveWindow: Bool {
@@ -406,7 +418,7 @@ private final class CopyableTranscriptSTTextView: STTextView {
 
     override func copy(_ sender: Any?) {
         if textSelection.length > 0 {
-            if let text, let selected = TranscriptReviewText.selectedPlainText(text, range: textSelection) {
+            if let selected = TranscriptReviewText.selectedPlainText(originalText, range: textSelection) {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(selected, forType: .string)
             }

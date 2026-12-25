@@ -361,6 +361,11 @@ nonisolated final class MeetingAudioBufferFileSink: @unchecked Sendable {
     private var didWriteSamples = false
     private var didFinish = false
     private var latestLevel: Double?
+    private var latestSampleTime: TimeInterval?
+
+    var reading: (level: Double?, time: TimeInterval?) {
+        lock.withLock { (latestLevel, latestSampleTime) }
+    }
     private var acceptedDuration: TimeInterval = 0
     private var firstFailure: MeetingRecordingError?
 
@@ -447,7 +452,10 @@ nonisolated final class MeetingAudioBufferFileSink: @unchecked Sendable {
             try writer.write(buffer)
             didWriteSamples = true
             acceptedDuration += Double(buffer.frameLength) / buffer.format.sampleRate
-            if meterEnabled { latestLevel = audioFileIO.normalizedLevel(from: buffer) }
+            if meterEnabled {
+                latestLevel = audioFileIO.normalizedLevel(from: buffer)
+                latestSampleTime = ProcessInfo.processInfo.systemUptime
+            }
         } catch {
             throw recordFailure(
                 MeetingRecordingError.captureFailed(
