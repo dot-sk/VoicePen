@@ -93,7 +93,7 @@ nonisolated struct WhisperCppLoadedContext: @unchecked Sendable {
 }
 
 typealias WhisperCppContextLoader =
-    @Sendable (_ modelPath: String) throws -> WhisperCppLoadedContext
+    @Sendable (_ modelPath: String) async throws -> WhisperCppLoadedContext
 
 nonisolated enum WhisperCppModelLoadEvent: Equatable, Sendable {
     case started(modelId: String, generation: UInt64)
@@ -299,7 +299,7 @@ actor WhisperCppTranscriptionClient {
             let contextLoader = contextLoader
             let gate = executionGate
             let loadTask = Task.detached(priority: .utility) {
-                try await gate.run { try contextLoader(modelPath) }
+                try await gate.run { try await contextLoader(modelPath) }
             }
             activeLoad = WhisperCppActiveModelLoad(
                 modelId: model.id,
