@@ -51,6 +51,7 @@ nonisolated enum TranscribeNativeContext {
         private let model: OpaquePointer
         private let packageID: String
         private let profile: TranscribeModelProfile
+        private let gapDetector = SileroSpeechDetector()
 
         init(path: String, expected: ModelManifestModel) throws {
             let profile = try TranscribeModelProfile(model: expected)
@@ -128,9 +129,11 @@ nonisolated enum TranscribeNativeContext {
             let token: NativeAbortToken
             let includeTimestamps: Bool
             var sampleCount = 0
+            private var recoveryAudio: [Float]?
 
             init(owner: TranscribeNativeModel, session: OpaquePointer, token: NativeAbortToken, includeTimestamps: Bool) {
                 self.includeTimestamps = includeTimestamps
+                recoveryAudio = owner.profile == .gigaAM && !includeTimestamps ? [] : nil
                 self.owner = owner
                 self.session = session
                 self.token = token
@@ -159,6 +162,11 @@ nonisolated enum TranscribeNativeContext {
                         })
                 }
                 sampleCount += samples.count
+                if sampleCount > GigaAMGapRecovery.sampleLimit {
+                    recoveryAudio = nil
+                } else {
+                    recoveryAudio?.append(contentsOf: samples)
+                }
             }
 
             private func publishPreview(_ preview: DictationPreview) {
@@ -179,7 +187,8 @@ nonisolated enum TranscribeNativeContext {
             func finish() throws -> TranscriptionClientResult {
                 guard !token.isCanceled else { throw CancellationError() }
                 try TranscribeNativeModel.check(transcribe_stream_finalize(session, nil))
-                let result = try owner.result(session, sampleCount: sampleCount, includeTimestamps: includeTimestamps)
+                let result = try owner.result(
+                    session, sampleCount: sampleCount, includeTimestamps: includeTimestamps, recoveryAudio: recoveryAudio, token: token)
                 if includeTimestamps && !result.text.isEmpty && result.segments.isEmpty {
                     throw TranscribeError.incompleteOutput
                 }
@@ -200,7 +209,9 @@ nonisolated enum TranscribeNativeContext {
             return try result(session, sampleCount: samples.count, includeTimestamps: includeTimestamps)
         }
 
-        private func result(_ session: OpaquePointer, sampleCount: Int, includeTimestamps: Bool) throws -> TranscriptionClientResult {
+        private func result(
+            _ session: OpaquePointer, sampleCount: Int, includeTimestamps: Bool, recoveryAudio: [Float]? = nil, token: NativeAbortToken? = nil
+        ) throws -> TranscriptionClientResult {
             let text = String(cString: transcribe_full_text(session))
             var alignedTokens: [GigaAMAlignedToken] = []
             if profile == .gigaAM && !text.isEmpty {
@@ -243,7 +254,7 @@ nonisolated enum TranscribeNativeContext {
             AppLogger.info(
                 "Native ASR recognition completed: frontend_ms=\(timings.mel_ms), encoder_ms=\(timings.encode_ms), rnnt_ms=\(timings.decode_ms), samples=\(sampleCount), encoder=Metal, frontend=host, rnnt=host"
             )
-            return TranscriptionClientResult(
+            let original = TranscriptionClientResult(
                 text: text,
                 segments: segments,
                 executionDiagnostics: TranscriptionExecutionDiagnostics(
@@ -251,6 +262,13 @@ nonisolated enum TranscribeNativeContext {
                     loadMilliseconds: Double(timings.load_ms), frontendMilliseconds: Double(timings.mel_ms), encoderMilliseconds: Double(timings.encode_ms),
                     decodingMilliseconds: Double(timings.decode_ms)),
                 confidence: profile == .gigaAM ? GigaAMConfidence.extract(text: text, tokens: alignedTokens) : nil)
+            guard let recoveryAudio, let token else { return original }
+            return try GigaAMGapRecovery.recover(
+                original, tokens: alignedTokens, samples: recoveryAudio,
+                speech: gapDetector.containsGapSpeech, cancelled: { token.isCanceled },
+                decode: { clip in
+                    try self.transcribe(samples: clip, token: token, includeTimestamps: false).text
+                })
         }
 
         private static func check(_ status: transcribe_status) throws {

@@ -3,6 +3,8 @@ import whisper
 
 // whisper_vad_context owns mutable LSTM state and its score buffer. Reset on every recording.
 nonisolated final class SileroSpeechDetector: @unchecked Sendable {
+    // The bundled 16 kHz Silero model advances its LSTM every 512 samples.
+    private static let frameSize = 512
     private let modelURL: URL?
     private let lock = NSLock()
     private var context: OpaquePointer?
@@ -21,6 +23,24 @@ nonisolated final class SileroSpeechDetector: @unchecked Sendable {
 
     func containsConfidentSpeech(_ samples: [Float]) -> Bool? {
         evaluate(Self.recoveryEvidence(samples), decision: Self.confidentDecision)
+    }
+
+    func containsGapSpeech(_ samples: [Float], in range: Range<Int>) -> Bool? {
+        // Prime the recurrent detector on preceding audio, keeping the original frame grid.
+        let first = (range.lowerBound + Self.frameSize / 2) / Self.frameSize
+        let end = (range.upperBound + Self.frameSize / 2) / Self.frameSize
+        let start = max(0, first - 64)
+        let clip = Array(samples[(start * Self.frameSize)..<min(samples.count, end * Self.frameSize)])
+        return evaluate(clip) { scores in
+            guard scores.count == end - start else { return nil }
+            return Self.gapDecision(scores.dropFirst(first - start))
+        }
+    }
+
+    static func gapDecision(_ scores: some Collection<Float>) -> Bool? {
+        guard !scores.isEmpty, scores.allSatisfy({ (0...1).contains($0) }) else { return nil }
+        // Each score covers 32 ms. Speech may include short pauses between repetitions.
+        return scores.count(where: { $0 >= 0.9 }) >= 30
     }
 
     static func recoveryEvidence(_ samples: [Float]) -> [Float] {
