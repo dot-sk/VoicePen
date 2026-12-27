@@ -23,9 +23,9 @@ Now I can [ask it to find the call and write a regression test](#agent-friendly)
 [Download VoicePen](https://github.com/dot-sk/VoicePen/releases/latest) ·
 [Build from source](#build-locally) · [Connect an agent](Docs/agents.md)
 
-> [What's new in v1.15.0](https://github.com/dot-sk/VoicePen/releases/tag/v1.15.0)
-> — a redesigned workspace, Quick History, live previews with Nemotron,
-> background meeting transcription and optional local agent access.
+> [What's new in v1.15.1](https://github.com/dot-sk/VoicePen/releases/tag/v1.15.1)
+> — GigaAM v4 can recover missing words inside a dictation when two local
+> checks agree on what was said.
 
 ## Streaming dictation
 
